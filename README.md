@@ -20,21 +20,21 @@ Tampilan sepenuhnya milik aplikasi — bukan halaman web yang dibungkus.
 
 ## Cara kerja
 
-Di belakang layar aplikasi memanggil API gambar Perchance langsung:
-
-embed resmi Perchance
-(`https://image-generation.perchance.org/embed`) yang berjalan di
-WebView embed. Embed itu klien terbaru Perchance sendiri, jadi
-verifikasi Turnstile, `userKey`, dan versi klien selalu mengikuti
-server. Cara lama memanggil `verifyUser`/`generate` langsung sudah
-ditolak server dengan status `client_update_required` sejak klien
-berubah. Yang tampil UI native chatbot; panel embed hanya muncul
-sebentar bila verifikasi butuh ketukan pengguna (checkbox
-Turnstile), lalu disembunyikan lagi sesudah lolos. Jujur: jalur
-embed memang bisa meminta interaksi verifikasi, terutama generate
-pertama atau sesudah sesi kedaluwarsa. Bila generate gagal, ada
-tombol Coba lagi dan log diagnostik (tombol Log / tekan lama
-gelembung error).
+Di belakang layar aplikasi memakai embed resmi Perchance
+(`https://image-generation.perchance.org/embed`) sebagai iframe
+di dalam halaman induk lokal, meniru cara text-to-image-plugin
+resmi: hash berisi `saveChannel`/`iframeId`/`requestId`, halaman
+induk membalas pesan `readyForData` dari embed dengan
+`originNotify`, dan hasil diterima lewat pesan
+`finished`/`dataUrl`. Tanpa halaman induk itu embed berhenti di
+teks "Starting..." selamanya. Panel embed ditampilkan selama
+generate supaya inisialisasi dan verifikasi Turnstile terlihat
+dan bisa diketuk pengguna, lalu disembunyikan lagi sesudah
+selesai. Jujur: jalur embed memang bisa meminta interaksi
+verifikasi, terutama generate pertama atau sesudah sesi
+kedaluwarsa. Bila generate gagal, ada tombol Coba lagi dan log
+diagnostik (tombol Log / tekan lama gelembung error) yang
+mencatat handshake embed.
 
 ## Catatan penting
 

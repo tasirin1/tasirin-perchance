@@ -40,7 +40,6 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URLEncoder
 import java.util.concurrent.Executors
 import kotlin.random.Random
 
@@ -53,15 +52,14 @@ import kotlin.random.Random
  * ketik dan diubah lewat panel pengaturan.
  *
  * Di belakang layar aplikasi memakai embed resmi Perchance
- * (image-generation.perchance.org/embed) di WebView tersembunyi:
- * embed itu klien terbaru Perchance sendiri, jadi verifikasi
- * Turnstile, userKey, dan versi klien selalu mengikuti server.
- * Cara lama memanggil verifyUser/generate langsung ditolak server
- * dengan status client_update_required sejak klien berubah.
- * Halaman embed tidak ditampilkan; yang tampil hanya UI native.
- * Bila verifikasi butuh sentuhan pengguna (checkbox Turnstile),
- * WebView ditampilkan sebentar dan pesan tampil sebagai gelembung
- * sistem di percakapan.
+ * (image-generation.perchance.org/embed) sebagai iframe di dalam
+ * halaman induk lokal, meniru cara text-to-image-plugin resmi:
+ * hash berisi saveChannel/iframeId/requestId dan halaman induk
+ * membalas pesan readyForData dari embed dengan originNotify.
+ * Tanpa halaman induk itu embed berhenti di teks "Starting..."
+ * selamanya (bukti lapangan v0.3.2, log 13:24-13:26 WIB).
+ * Panel embed ditampilkan selama generate supaya inisialisasi dan
+ * verifikasi Turnstile terlihat dan bisa diketuk pengguna.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -613,16 +611,7 @@ class MainActivity : AppCompatActivity() {
         }
         webVerifikasi.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
-                catatLog("halaman embed selesai dimuat")
-                // Tangkap postMessage hasil dari embed bila ada.
-                view?.evaluateJavascript(
-                    "(function(){if(window.__tasirinDengar)return;" +
-                        "window.__tasirinDengar=true;window.__tasirinPesan='';" +
-                        "window.addEventListener('message',function(e){" +
-                        "try{window.__tasirinPesan=JSON.stringify(e.data).substring(0,2000)}" +
-                        "catch(x){}});})()",
-                    null
-                )
+                catatLog("halaman induk embed selesai dimuat")
             }
 
             override fun onReceivedError(
@@ -653,7 +642,7 @@ class MainActivity : AppCompatActivity() {
         tombolTutupVerifikasi.visibility = View.GONE
     }
 
-    private fun tampilkanVerifikasi(alasan: String) {
+    private fun tampilkanVerifikasi(alasan: String, denganPesan: Boolean = true) {
         val lp = webVerifikasi.layoutParams as android.widget.FrameLayout.LayoutParams
         lp.height = (resources.displayMetrics.heightPixels * 0.48f).toInt()
         lp.gravity = Gravity.BOTTOM
@@ -665,24 +654,28 @@ class MainActivity : AppCompatActivity() {
         webVerifikasi.bringToFront()
         tombolTutupVerifikasi.visibility = View.VISIBLE
         tombolTutupVerifikasi.bringToFront()
-        catatLog("panel verifikasi ditampilkan: $alasan")
-        tambahGelembungSistem(
-            "Ketuk verifikasinya ya sayang 💗 Selesaikan pemeriksaan " +
-                "di panel bawah ini, sesudah lolos generate lanjut sendiri."
-        )
+        catatLog("panel embed ditampilkan: $alasan")
+        if (denganPesan) {
+            tambahGelembungSistem(
+                "Ketuk verifikasinya ya sayang 💗 Selesaikan pemeriksaan " +
+                    "di panel bawah ini, sesudah lolos generate lanjut sendiri."
+            )
+        }
     }
 
     /**
      * Generate satu gambar lewat embed resmi Perchance.
      *
-     * Bukti lapangan v0.3.1: progress berhenti di "menunggu server
-     * 60%" karena (1) deteksi verifikasi hanya mencari kata "Verify"
-     * sehingga "Verification in progress" lolos, (2) WebView alpha 0
-     * tidak bisa diketuk, (3) hasil blob:/http tidak ditangani,
-     * (4) tahap statis sampai timeout 3 menit. Versi ini menampilkan
-     * panel embed saat verifikasi terdeteksi atau tidak ada kemajuan,
-     * menghitung detik berjalan, timeout per tahap, dan membaca
-     * hasil data URL / blob / URL unduhan / postMessage.
+     * Bukti lapangan v0.3.2: embed dibuka sebagai halaman utama
+     * WebView (tanpa induk) berhenti di teks "Starting..." 150
+     * detik, turnstile=false. Kode text-to-image-plugin resmi
+     * menunjukkan embed adalah iframe yang menunggu halaman induk:
+     * hash wajib berisi saveChannel, iframeId, requestId format
+     * Math.random(), dan induk membalas pesan readyForData dengan
+     * postMessage {type:"originNotify", frameId} ke embed, lalu
+     * menerima hasil lewat pesan {type:"finished", dataUrl}.
+     * Versi ini membuat halaman induk lokal persis pola itu dan
+     * menampilkan panel embed sejak awal generate.
      */
     private fun generateViaEmbed(
         prompt: String,
@@ -691,25 +684,83 @@ class MainActivity : AppCompatActivity() {
         onTahap: (String, Int) -> Unit,
         selesai: (File?, String?) -> Unit
     ) {
-        onTahap("verifikasi sesi Perchance...", 10)
+        onTahap("menyiapkan embed Perchance...", 10)
         catatLog("mulai generate resolusi=$resolusi")
+        // Field hash persis urlHashData text-to-image-plugin resmi.
+        val iframeId = "id" + Random.nextLong(100000000000L, 999999999999L)
         val hash = JSONObject()
+            .put("saveChannel", "ai-text-to-image-generator")
+            .put("saveTitle", "")
+            .put("saveDescription", "")
             .put("prompt", prompt)
             .put("seed", -1)
             .put("resolution", resolusi)
             .put("guidanceScale", 7)
+            .put("defaultGuidanceScale", 7)
             .put("negativePrompt", negatif)
-            .put("requestId", java.util.UUID.randomUUID().toString())
+            .put("requestId", "0." + Random.nextLong(100000000000L, 999999999999L))
+            .put("iframeId", iframeId)
             .put("hideGalleryButtons", true)
             .toString()
-        val url = "https://image-generation.perchance.org/embed#" +
-            URLEncoder.encode(hash, "UTF-8")
-        sembunyikanVerifikasi()
-        webVerifikasi.loadUrl(url)
+        // Uri.encode setara encodeURIComponent yang dipakai plugin;
+        // URLEncoder lama mengubah spasi jadi '+' yang tidak
+        // dikembalikan decodeURIComponent di sisi embed.
+        val urlEmbed = "https://image-generation.perchance.org/embed#" +
+            Uri.encode(hash)
+        catatLog("embed iframeId=$iframeId hash=${hash.length} karakter")
+        // Halaman induk lokal: memasang pendengar pesan SEBELUM
+        // iframe dibuat, membalas readyForData dengan originNotify
+        // (handshake wajib plugin resmi), dan menyimpan hasil
+        // finished/dataUrl untuk dibaca native.
+        val htmlInduk = """
+            <!DOCTYPE html><html><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <style>html,body{margin:0;padding:0;background:#111;height:100%}
+            iframe{border:0;width:100%;height:100%;display:block;background:transparent}
+            </style></head><body><script>
+            window.__tasirinHasil='';
+            window.__tasirinPesan='';
+            window.__tasirinLog=[];
+            var iframeId='$iframeId';
+            var serverOrigin='https://image-generation.perchance.org';
+            function catat(t){window.__tasirinLog.push(t);
+              if(window.__tasirinLog.length>40)window.__tasirinLog.shift();}
+            window.addEventListener('message',function(e){
+              var d=e.data||{};
+              catat('pesan '+(d.type||'?')+' id='+(d.id||'')+' asal='+e.origin);
+              if(d.type==='readyForData'&&d.id===iframeId){
+                var f=document.getElementById(iframeId);
+                if(f&&f.contentWindow){
+                  f.contentWindow.postMessage(
+                    {type:'originNotify',frameId:iframeId},serverOrigin);
+                  catat('originNotify terkirim');
+                }
+              }
+              if(d.type==='finished'&&d.id===iframeId&&d.dataUrl){
+                window.__tasirinHasil=d.dataUrl;
+                catat('finished dataUrl '+d.dataUrl.length+' karakter');
+              }
+              try{window.__tasirinPesan=JSON.stringify(d).substring(0,1000);}
+              catch(x){}
+            });
+            var f=document.createElement('iframe');
+            f.id=iframeId;
+            f.className='text-to-image-plugin-image-iframe '+iframeId;
+            f.setAttribute('allow','clipboard-write');
+            f.onload=function(){catat('iframe embed termuat');};
+            f.src=${'$'}URL_EMBED;
+            document.body.appendChild(f);
+            </script></body></html>
+        """.replace("$URL_EMBED", JSONObject.quote(urlEmbed))
+        // Panel tampil sejak awal: embed butuh terlihat untuk
+        // inisialisasi/Turnstile, bukan 1dp alpha 0,01.
+        tampilkanVerifikasi("generate dimulai", denganPesan = false)
+        webVerifikasi.loadDataWithBaseURL(
+            "https://perchance.org/ai-text-to-image-generator",
+            htmlInduk, "text/html", "UTF-8", null
+        )
 
         val mulai = System.currentTimeMillis()
-        var sudahDitampilkan = false
-        var verifikasiLolosPada = 0L
         var logTerakhir = ""
         var selesaiSudah = false
 
@@ -753,128 +804,46 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun unduhUrl(src: String) {
-            onTahap("mengunduh gambar...", 90)
-            pelaksana.execute {
-                try {
-                    val koneksi = java.net.URL(src).openConnection().apply {
-                        connectTimeout = 20_000
-                        readTimeout = 60_000
-                    }
-                    val bytes = koneksi.getInputStream().use { it.readBytes() }
-                    if (bytes.size < 1024) throw Exception("gambar terlalu kecil")
-                    val ekstensi =
-                        if (src.contains(".png", ignoreCase = true)) "png" else "jpeg"
-                    val folder = File(filesDir, "riwayat").apply { mkdirs() }
-                    val berkas = File(
-                        folder,
-                        "perchance-${System.currentTimeMillis()}-" +
-                            "${Random.nextInt(100000)}.$ekstensi"
-                    )
-                    berkas.writeBytes(bytes)
-                    runOnUiThread {
-                        onTahap("gambar tiba", 100)
-                        akhiri(berkas, null)
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        akhiri(
-                            null,
-                            "Gambar jadi tapi gagal diunduh (${e.message}). " +
-                                "Coba lagi ya sayang."
-                        )
-                    }
-                }
-            }
-        }
-
         fun periksa() {
             if (selesaiSudah) return
-            // Probe: judul, teks, iframe Turnstile, gambar hasil
-            // (data/blob/http), postMessage. Blob diubah jadi data
-            // URL di dalam halaman karena tidak bisa dibaca native.
+            // Probe halaman induk: hasil finished/dataUrl, pesan
+            // terakhir, dan log handshake (readyForData ->
+            // originNotify -> finished). DOM iframe embed lintas
+            // origin memang tidak bisa dibaca dari induk.
             val js = "(function(){try{" +
-                "var imgs=[].slice.call(document.images||[]);" +
-                "var img=document.getElementById('resultImgEl')||" +
-                "imgs.filter(function(i){return i.naturalWidth>50&&" +
-                "(i.src.indexOf('data:image')===0||i.src.indexOf('blob:')===0||" +
-                "i.src.indexOf('http')===0)})[0];" +
-                "var src=img?(img.getAttribute('src')||img.src||''):'';" +
-                "if(src.indexOf('blob:')===0&&!window.__tasirinBlob){" +
-                "window.__tasirinBlob='memuat';" +
-                "fetch(src).then(function(r){return r.blob()}).then(function(b){" +
-                "var fr=new FileReader();fr.onload=function(){" +
-                "window.__tasirinBlob=fr.result};fr.readAsDataURL(b)});" +
-                "src='';}" +
-                "if(window.__tasirinBlob&&window.__tasirinBlob.indexOf('data:image')===0)" +
-                "src=window.__tasirinBlob;" +
-                "var frames=[].slice.call(document.querySelectorAll('iframe'));" +
-                "var turnstile=frames.some(function(f){return " +
-                "(f.src||'').indexOf('challenges.cloudflare')>=0||" +
-                "(f.title||'').toLowerCase().indexOf('cloudflare')>=0})||" +
-                "!!document.querySelector('.cf-turnstile,[data-sitekey]');" +
-                "var teks=document.body?document.body.innerText:'';" +
-                "return JSON.stringify({src:src,turnstile:turnstile," +
-                "judul:document.title||'',siap:document.readyState||''," +
+                "return JSON.stringify({" +
+                "src:window.__tasirinHasil||''," +
                 "pesan:(window.__tasirinPesan||'').substring(0,1000)," +
-                "teks:teks.substring(0,1000)});" +
-                "}catch(e){return JSON.stringify({src:'',turnstile:false," +
-                "judul:'',siap:'galat:'+e,teks:'',pesan:''})}})()"
+                "log:(window.__tasirinLog||[]).join(' | ')});" +
+                "}catch(e){return JSON.stringify({src:'',pesan:''," +
+                "log:'galat:'+e})}})()"
             webVerifikasi.evaluateJavascript(js) { mentah ->
                 if (selesaiSudah) return@evaluateJavascript
                 var src = ""
-                var teks = ""
-                var judul = ""
                 var pesan = ""
-                var turnstile = false
+                var logInduk = ""
                 try {
                     val luar = org.json.JSONTokener(mentah ?: "null").nextValue()
                     val obj = JSONObject(luar as String)
                     src = obj.optString("src")
-                    teks = obj.optString("teks")
-                    judul = obj.optString("judul")
                     pesan = obj.optString("pesan")
-                    turnstile = obj.optBoolean("turnstile")
+                    logInduk = obj.optString("log")
                 } catch (e: Exception) {
-                    // Halaman belum siap; lanjut polling.
+                    // Halaman induk belum siap; lanjut polling.
                 }
-                val gabungan = "$judul $teks $pesan"
+                val gabungan = "$pesan $logInduk"
                 val lewat = System.currentTimeMillis() - mulai
                 val detik = (lewat / 1000).toInt()
-
-                val ringkas = "probe ${detik}d judul=${judul.take(60)} " +
-                    "turnstile=$turnstile src=${src.take(24)} " +
-                    "teks=${teks.replace(Regex("\\s+"), " ").take(160)}"
+                val embedMulai = logInduk.contains("readyForData")
+                val ringkas = "probe ${detik}d embedMulai=$embedMulai " +
+                    "src=${src.take(24)} log=${logInduk.takeLast(220)}"
                 if (ringkas != logTerakhir && detik % 5 == 0) {
                     logTerakhir = ringkas
                     catatLog(ringkas)
                 }
-
-                // Hasil dari postMessage (data URL / URL permanen).
-                if (src.isBlank() && pesan.isNotBlank()) {
-                    val cocokData = Regex(
-                        "data:image/(?:jpeg|png);base64,[A-Za-z0-9+/=]+"
-                    ).find(pesan)?.value
-                    val cocokUrl = Regex(
-                        "https://[^\"'\\s]+\\.(?:jpe?g|png)(?:\\?[^\"'\\s]*)?"
-                    ).find(pesan)?.value
-                    src = cocokData ?: cocokUrl ?: ""
-                }
-
-                val butuhVerifikasi = turnstile ||
-                    gabungan.contains("verification in progress", true) ||
-                    gabungan.contains("verify you are human", true) ||
-                    gabungan.contains("just a moment", true) ||
-                    gabungan.contains("checking your browser", true) ||
-                    gabungan.contains("waited too long for token", true)
-
                 when {
                     src.startsWith("data:image") && src.contains(",") &&
                         src.length > 5000 -> simpanDataUrl(src)
-                    src.startsWith("http") &&
-                        (src.contains(".jpg", true) ||
-                            src.contains(".jpeg", true) ||
-                            src.contains(".png", true)) -> unduhUrl(src)
                     gabungan.contains("client_update_required") -> akhiri(
                         null,
                         "Server Perchance meminta pembaruan klien dan " +
@@ -887,72 +856,35 @@ class MainActivity : AppCompatActivity() {
                         "Perchance lagi membatasi permintaan (too many " +
                             "requests). Tunggu sebentar lalu coba lagi ya sayang."
                     )
-                    butuhVerifikasi && lewat > 90_000 && sudahDitampilkan ->
-                        akhiri(
-                            null,
-                            "Verifikasi Perchance tidak lolos dalam 90 detik. " +
-                                "Coba lagi dan ketuk checkbox verifikasinya " +
-                                "bila muncul ya sayang."
-                        )
                     lewat > 150_000 -> akhiri(
                         null,
                         "Generate tidak selesai dalam 150 detik " +
-                            "(tahap terakhir: menunggu server). " +
-                            "Coba lagi ya sayang; log diagnostik bisa " +
-                            "dilihat dengan menekan lama pesan ini."
+                            "(embedMulai=$embedMulai). Coba lagi ya " +
+                            "sayang; log diagnostik bisa dilihat dengan " +
+                            "menekan lama pesan ini."
                     )
                     else -> {
-                        if (butuhVerifikasi) {
-                            if (!sudahDitampilkan && lewat > 4_000) {
-                                sudahDitampilkan = true
-                                tampilkanVerifikasi(
-                                    "terdeteksi Turnstile/verifikasi pada ${detik}d"
+                        val tahap = when {
+                            !embedMulai && lewat < 20_000 ->
+                                "embed Perchance mulai... ${detik} detik " +
+                                    "(panel di bawah, ketuk verifikasi " +
+                                    "bila muncul)" to 20
+                            !embedMulai ->
+                                "embed belum memberi sinyal... " +
+                                    "${detik} detik (lihat panel di bawah, " +
+                                    "ketuk verifikasi bila muncul)" to 30
+                            lewat < 30_000 ->
+                                "verifikasi/mengirim prompt... " +
+                                    "${detik} detik" to 45
+                            else -> {
+                                val persen = minOf(
+                                    85, 60 + ((lewat - 30_000) / 4_000).toInt()
                                 )
+                                "masih menunggu server Perchance... " +
+                                    "${detik} detik (biasanya 10-60 detik)" to persen
                             }
-                            onTahap(
-                                "menunggu verifikasi... ${detik} detik " +
-                                    "(ketuk checkbox-nya ya sayang)",
-                                20
-                            )
-                        } else {
-                            if (sudahDitampilkan && verifikasiLolosPada == 0L) {
-                                verifikasiLolosPada = lewat
-                                sudahDitampilkan = false
-                                sembunyikanVerifikasi()
-                                catatLog("verifikasi lolos pada ${detik}d, panel disembunyikan")
-                                tambahGelembungSistem(
-                                    "Verifikasi lolos 💗 Generate lanjut sendiri ya sayang."
-                                )
-                            }
-                            // Tidak ada sinyal embed sama sekali dalam
-                            // 25 detik: tampilkan panel supaya pengguna
-                            // melihat sendiri keadaannya, bukan stuck.
-                            if (!sudahDitampilkan && lewat > 25_000 &&
-                                teks.isBlank() && judul.isBlank()
-                            ) {
-                                sudahDitampilkan = true
-                                tampilkanVerifikasi(
-                                    "tidak ada sinyal embed dalam ${detik}d"
-                                )
-                            }
-                            val tahap = when {
-                                lewat < 8_000 ->
-                                    "verifikasi sesi Perchance... ${detik} detik" to 10
-                                lewat < 20_000 ->
-                                    "mengirim prompt... ${detik} detik" to 30
-                                else -> {
-                                    // Bergerak jujur mengikuti waktu
-                                    // menunggu, mentok 85% sebelum
-                                    // gambar benar-benar tiba.
-                                    val persen = minOf(
-                                        85, 60 + ((lewat - 20_000) / 4_000).toInt()
-                                    )
-                                    "masih menunggu server Perchance... " +
-                                        "${detik} detik (biasanya 10-60 detik)" to persen
-                                }
-                            }
-                            onTahap(tahap.first, tahap.second)
                         }
+                        onTahap(tahap.first, tahap.second)
                         penangan.postDelayed({ periksa() }, 1_000)
                     }
                 }

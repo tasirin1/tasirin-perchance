@@ -2,6 +2,27 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.3.3] - 2026-12-23
+
+### Diperbaiki
+
+- Generate berhenti di teks "Starting..." embed selama 150 detik
+  (log lapangan 13:24-13:26 WIB, turnstile=false): embed dibuka
+  sebagai halaman utama WebView tanpa halaman induk, padahal
+  text-to-image-plugin resmi menjalankannya sebagai iframe yang
+  menunggu handshake induk. Aplikasi kini membuat halaman induk
+  lokal persis pola plugin resmi: hash berisi saveChannel,
+  iframeId, requestId format Math.random(), defaultGuidanceScale;
+  induk membalas pesan readyForData dengan originNotify dan
+  menerima hasil lewat pesan finished/dataUrl.
+- Hash embed di-encode setara encodeURIComponent (Uri.encode),
+  bukan URLEncoder yang mengubah spasi jadi '+'.
+- Panel embed ditampilkan sejak awal generate (bukan 1dp
+  transparan) supaya inisialisasi dan verifikasi Turnstile
+  terlihat dan bisa diketuk; disembunyikan lagi sesudah selesai.
+- Log diagnostik kini mencatat handshake induk
+  (readyForData/originNotify/finished) dan status embedMulai.
+
 ## [0.3.2] - 2026-12-23
 
 ### Diperbaiki
