@@ -280,7 +280,7 @@ class MainActivity : AppCompatActivity() {
                 return@ambilUserKey
             }
             pelaksana.execute {
-                var key = keyAwal
+                var key: String = keyAwal
                 for (i in 0 until jumlah) {
                     var percobaan = 0
                     var beres = false
