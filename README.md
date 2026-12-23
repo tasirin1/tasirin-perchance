@@ -1,26 +1,48 @@
 # Tasirin Perchance
 
-Aplikasi Android sederhana: WebView layar penuh yang membuka
-[Perchance AI Text to Image Generator](https://perchance.org/ai-text-to-image-generator).
+Aplikasi Android **native** untuk generate gambar AI lewat server
+[Perchance](https://perchance.org/ai-text-to-image-generator).
+Tampilan sepenuhnya milik aplikasi — bukan halaman web yang dibungkus.
 
 ## Cara pakai
 
 1. Unduh APK dari halaman Releases, lalu pasang di HP Android.
-2. Buka aplikasi, tulis prompt gambar di halaman Perchance.
-3. Ketuk tombol generate di situs, tunggu gambar jadi.
-4. Unduh gambar lewat tombol unduh di situs; hasil unduhan masuk
-   folder Download.
-5. Tarik halaman ke bawah untuk menyegarkan. Tombol kembali Android
-   berfungsi sebagai tombol kembali di halaman web.
+2. Tulis prompt (Bahasa Inggris hasilnya lebih bagus), pilih gaya
+   seni, bentuk, dan jumlah gambar (1-4).
+3. Ketuk **Generate Gambar**, tunggu 10-30 detik per gambar.
+4. Ketuk gambar hasil untuk menyimpan ke galeri
+   (`Pictures/TasirinPerchance`) atau membagikannya.
+5. Gambar terakhir tersimpan di bagian Riwayat.
+
+## Cara kerja
+
+Di belakang layar aplikasi memanggil API gambar Perchance langsung:
+
+```
+POST https://image-generation.perchance.org/api/generate
+     ?userKey=<key>&requestId=<id>&adAccessCode=
+```
+
+dengan body JSON berisi prompt, prompt negatif, resolusi, dan
+parameter lain. Respons sukses memberi `imageDownloadUrl` untuk
+mengunduh gambarnya.
+
+`userKey` hanya diberikan ke sesi browser yang lolos verifikasi
+Cloudflare. Karena itu aplikasi mengambilnya lewat WebView
+tersembunyi yang membuka endpoint `verifyUser` sekali, menyimpan
+key itu lokal, lalu generate berikutnya berjalan native. Bila
+Cloudflare meminta sentuhan pengguna, layar verifikasi ditampilkan
+sebentar untuk diketuk. Key yang kedaluwarsa (`invalid_key`) akan
+diambil ulang otomatis satu kali.
 
 ## Catatan penting
 
-- Aplikasi ini **hanya pembungkus WebView** ke situs Perchance.
-  Pembuatan gambar terjadi di server Perchance, bukan di HP.
-- Aplikasi **butuh internet** dan **bergantung pada server
-  Perchance**. Bila situs berubah atau sedang bermasalah, aplikasi
-  ikut terpengaruh.
-- Tidak perlu login untuk memakai generator di situs tersebut.
+- API ini **tidak resmi**. Perchance bisa mengubah atau menutupnya
+  sewaktu-waktu, dan `userKey` bisa kedaluwarsa; aplikasi akan
+  menampilkan pesan error Bahasa Indonesia bila itu terjadi.
+- Aplikasi **butuh internet**; gambar dibuat di server Perchance,
+  bukan di HP.
+- Perchance adalah layanan gratis beriklan. Pakai sewajarnya.
 - APK rilis saat ini bertanda tangan kunci debug bawaan, jadi bisa
   langsung dipasang, tetapi belum memakai keystore rilis khusus.
 
