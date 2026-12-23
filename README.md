@@ -22,27 +22,20 @@ Tampilan sepenuhnya milik aplikasi — bukan halaman web yang dibungkus.
 
 Di belakang layar aplikasi memanggil API gambar Perchance langsung:
 
-```
-POST https://image-generation.perchance.org/api/generate
-     ?userKey=<key>&requestId=<id>&adAccessCode=
-```
-
-dengan body JSON berisi prompt, prompt negatif, resolusi, dan
-parameter lain. Respons sukses memberi `imageDownloadUrl` untuk
-mengunduh gambarnya.
-
-`userKey` hanya diberikan ke sesi browser yang lolos verifikasi
-Cloudflare. Karena itu aplikasi mengambilnya lewat WebView
-tersembunyi yang membuka endpoint `verifyUser` sekali, menyimpan
-key itu lokal, lalu generate berikutnya berjalan native. Bila
-Cloudflare meminta sentuhan pengguna, layar verifikasi ditampilkan
-sebentar untuk diketuk. Key yang kedaluwarsa (`invalid_key`) akan
-diambil ulang otomatis satu kali.
+embed resmi Perchance
+(`https://image-generation.perchance.org/embed`) yang berjalan di
+WebView tersembunyi. Embed itu klien terbaru Perchance sendiri, jadi
+verifikasi Turnstile, `userKey`, dan versi klien selalu mengikuti
+server. Cara lama memanggil `verifyUser`/`generate` langsung sudah
+ditolak server dengan status `client_update_required` sejak klien
+berubah. Halaman Perchance tidak ditampilkan; yang tampil hanya UI
+native chatbot. Bila verifikasi meminta sentuhan pengguna, layar
+verifikasi ditampilkan sebentar untuk diketuk.
 
 ## Catatan penting
 
 - API ini **tidak resmi**. Perchance bisa mengubah atau menutupnya
-  sewaktu-waktu, dan `userKey` bisa kedaluwarsa; aplikasi akan
+  sewaktu-waktu; aplikasi akan
   menampilkan pesan error Bahasa Indonesia bila itu terjadi.
 - Aplikasi **butuh internet**; gambar dibuat di server Perchance,
   bukan di HP.

@@ -2,6 +2,20 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.3.1] - 2026-12-23
+
+### Diperbaiki
+
+- Generate gagal dengan status `client_update_required` dari server
+  Perchance: cara lama memanggil `verifyUser`/`generate` langsung
+  ditolak karena klien berubah (verifyUser sekarang butuh token
+  Turnstile + browserId, generate butuh versi klien). Aplikasi kini
+  memakai embed resmi Perchance di WebView tersembunyi, jadi
+  verifikasi, userKey, dan versi klien selalu mengikuti server.
+  UI tetap native chatbot; halaman Perchance tidak ditampilkan.
+- Status mentah server tidak lagi tampil ke pengguna; pesan error
+  Bahasa Indonesia yang jujur di gelembung chat.
+
 ## [0.3.0] - 2026-12-23
 
 ### Diubah

@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
+import android.util.Base64
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
@@ -35,8 +36,6 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Executors
 import kotlin.random.Random
@@ -49,15 +48,13 @@ import kotlin.random.Random
  * jumlah, prompt negatif) tampil sebagai chip ringkas di atas kotak
  * ketik dan diubah lewat panel pengaturan.
  *
- * Di belakang layar aplikasi memanggil API gambar Perchance langsung:
- *   POST https://image-generation.perchance.org/api/generate
- *        ?userKey=<key>&requestId=<id>&adAccessCode=
- * Respons sukses memuat imageDownloadUrl untuk mengunduh gambar.
- *
- * userKey hanya diberikan ke sesi browser yang lolos verifikasi
- * Cloudflare, jadi aplikasi mengambilnya lewat WebView tersembunyi
- * yang membuka endpoint verifyUser, lalu menyimpan key itu lokal.
- * Cookie hasil verifikasi ikut dikirim pada permintaan native.
+ * Di belakang layar aplikasi memakai embed resmi Perchance
+ * (image-generation.perchance.org/embed) di WebView tersembunyi:
+ * embed itu klien terbaru Perchance sendiri, jadi verifikasi
+ * Turnstile, userKey, dan versi klien selalu mengikuti server.
+ * Cara lama memanggil verifyUser/generate langsung ditolak server
+ * dengan status client_update_required sejak klien berubah.
+ * Halaman embed tidak ditampilkan; yang tampil hanya UI native.
  * Bila verifikasi butuh sentuhan pengguna (checkbox Turnstile),
  * WebView ditampilkan sebentar dan pesan tampil sebagai gelembung
  * sistem di percakapan.
@@ -534,63 +531,130 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Ambil userKey. Bila [paksa] false dan key tersimpan ada, pakai itu.
-     * Selain itu buka verifyUser di WebView tersembunyi dan tunggu
-     * sampai isi halaman memuat userKey (atau tampilkan WebView bila
-     * Cloudflare meminta sentuhan pengguna). Callback di thread utama.
+     * Generate satu gambar lewat embed resmi Perchance di WebView
+     * tersembunyi. Embed menangani verifikasi Turnstile, userKey,
+     * dan versi klien yang diminta server, lalu hasil gambar dibaca
+     * dari elemen gambar hasil (data URL). Status mentah server
+     * (mis. client_update_required) tidak pernah ditampilkan apa
+     * adanya ke pengguna. Callback di thread utama.
      */
-    private fun ambilUserKey(paksa: Boolean, selesai: (String?) -> Unit) {
-        val prefs = getSharedPreferences("perchance", Context.MODE_PRIVATE)
-        val tersimpan = prefs.getString("userKey", null)
-        if (!paksa && !tersimpan.isNullOrBlank()) {
-            selesai(tersimpan)
-            return
-        }
-        tampilkanStatus("Verifikasi sesi Perchance...", 10)
-        val url = "https://image-generation.perchance.org/api/verifyUser" +
-            "?thread=0&__cacheBust=" + Random.nextDouble()
+    private fun generateViaEmbed(
+        prompt: String,
+        negatif: String,
+        resolusi: String,
+        onTahap: (String, Int) -> Unit,
+        selesai: (File?, String?) -> Unit
+    ) {
+        onTahap("verifikasi sesi Perchance...", 10)
+        val hash = JSONObject()
+            .put("prompt", prompt)
+            .put("seed", -1)
+            .put("resolution", resolusi)
+            .put("guidanceScale", 7)
+            .put("negativePrompt", negatif)
+            .put("requestId", java.util.UUID.randomUUID().toString())
+            .put("hideGalleryButtons", true)
+            .toString()
+        val url = "https://image-generation.perchance.org/embed#" +
+            URLEncoder.encode(hash, "UTF-8")
         webVerifikasi.loadUrl(url)
 
         val mulai = System.currentTimeMillis()
         var sudahDitampilkan = false
+        var tahapTerakhir = ""
         fun periksa() {
-            webVerifikasi.evaluateJavascript(
-                "(function(){return document.body?document.body.innerText:''})()"
-            ) { mentah ->
-                val teks = (mentah ?: "").replace("\\\"", "\"")
-                val cocok = Regex("\"userKey\"\\s*:\\s*\"([0-9a-fA-F]{32,})\"").find(teks)
+            val js = "(function(){try{" +
+                "var img=document.getElementById('resultImgEl')||" +
+                "document.querySelector('img[src^=\"data:image\"]');" +
+                "var src=img?(img.getAttribute('src')||''):'';" +
+                "var tunggu=document.getElementById('waitingContentEl');" +
+                "var teks=document.body?document.body.innerText:'';" +
+                "return JSON.stringify({src:src," +
+                "tunggu:tunggu?tunggu.innerText.substring(0,200):''," +
+                "teks:teks.substring(0,500)});" +
+                "}catch(e){return JSON.stringify({src:'',tunggu:'',teks:''})}})()"
+            webVerifikasi.evaluateJavascript(js) { mentah ->
+                var src = ""
+                var teks = ""
+                try {
+                    val luar = org.json.JSONTokener(mentah ?: "null").nextValue()
+                    val obj = JSONObject(luar as String)
+                    src = obj.optString("src")
+                    teks = obj.optString("teks") + " " + obj.optString("tunggu")
+                } catch (e: Exception) {
+                    // Halaman belum siap; lanjut polling.
+                }
                 when {
-                    cocok != null -> {
-                        val key = cocok.groupValues[1]
-                        prefs.edit().putString("userKey", key).apply()
-                        CookieManager.getInstance().flush()
+                    src.startsWith("data:image") && src.contains(",") -> {
                         sembunyikanVerifikasi()
-                        selesai(key)
+                        onTahap("mengunduh gambar...", 90)
+                        pelaksana.execute {
+                            try {
+                                val b64 = src.substringAfter(",")
+                                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                val ekstensi =
+                                    if (src.startsWith("data:image/png")) "png" else "jpeg"
+                                val folder = File(filesDir, "riwayat").apply { mkdirs() }
+                                val berkas = File(
+                                    folder,
+                                    "perchance-${System.currentTimeMillis()}-" +
+                                        "${Random.nextInt(100000)}.$ekstensi"
+                                )
+                                berkas.writeBytes(bytes)
+                                runOnUiThread {
+                                    onTahap("gambar tiba", 100)
+                                    selesai(berkas, null)
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    selesai(null, "Gambar hasil tidak terbaca. Coba lagi.")
+                                }
+                            }
+                        }
+                    }
+                    teks.contains("client_update_required") -> {
+                        sembunyikanVerifikasi()
+                        selesai(
+                            null,
+                            "Server Perchance meminta pembaruan klien dan " +
+                                "menolak cara lama. Aplikasi sudah memakai " +
+                                "embed resmi terbaru; bila pesan ini tetap " +
+                                "muncul, Perchance berubah lagi dan aplikasi " +
+                                "perlu diperbarui."
+                        )
                     }
                     teks.contains("too_many_requests") -> {
                         sembunyikanVerifikasi()
-                        sembunyikanStatus()
-                        tambahGelembungSistem(
+                        selesai(
+                            null,
                             "Perchance lagi membatasi permintaan (too many " +
-                                "requests). Tunggu sebentar lalu coba lagi.",
-                            error = true
+                                "requests). Tunggu sebentar lalu coba lagi."
                         )
-                        selesai(null)
                     }
-                    System.currentTimeMillis() - mulai > 90_000 -> {
+                    System.currentTimeMillis() - mulai > 180_000 -> {
                         sembunyikanVerifikasi()
-                        sembunyikanStatus()
-                        tambahGelembungSistem(
-                            "Verifikasi Perchance tidak selesai dalam 90 " +
-                                "detik. Coba lagi; bila muncul checkbox, " +
-                                "ketuk checkbox-nya.",
-                            error = true
+                        selesai(
+                            null,
+                            "Generate tidak selesai dalam 3 menit. Coba lagi; " +
+                                "bila muncul checkbox verifikasi, ketuk checkbox-nya."
                         )
-                        selesai(null)
                     }
                     else -> {
-                        if (!sudahDitampilkan &&
-                            System.currentTimeMillis() - mulai > 8_000
+                        val lewat = System.currentTimeMillis() - mulai
+                        val tahap = when {
+                            lewat < 8_000 -> "verifikasi sesi Perchance..." to 10
+                            lewat < 20_000 -> "mengirim prompt..." to 30
+                            else -> "menunggu server Perchance... " +
+                                "(biasanya 10-60 detik)" to 60
+                        }
+                        if (tahap.first != tahapTerakhir) {
+                            tahapTerakhir = tahap.first
+                            onTahap(tahap.first, tahap.second)
+                        }
+                        if (!sudahDitampilkan && lewat > 8_000 &&
+                            (teks.contains("Verify", ignoreCase = true) ||
+                                teks.contains("human", ignoreCase = true) ||
+                                teks.contains("Just a moment", ignoreCase = true))
                         ) {
                             sudahDitampilkan = true
                             tampilkanVerifikasi()
@@ -627,71 +691,40 @@ class MainActivity : AppCompatActivity() {
         tombolKirim.alpha = 0.5f
         tampilkanStatus("Menyiapkan generate $jumlah gambar...", 15)
 
-        ambilUserKey(paksa = false) { keyAwal ->
-            if (keyAwal == null) {
-                akhiriGenerate()
-                return@ambilUserKey
+        generateBerurutan(0, jumlah, prompt, negatif, resolusi)
+    }
+
+    private fun generateBerurutan(
+        indeks: Int,
+        jumlah: Int,
+        prompt: String,
+        negatif: String,
+        resolusi: String
+    ) {
+        if (indeks >= jumlah) {
+            akhiriGenerate()
+            return
+        }
+        tampilkanStatus(
+            "Gambar ${indeks + 1} dari $jumlah: verifikasi sesi Perchance...",
+            10
+        )
+        generateViaEmbed(prompt, negatif, resolusi, { tahap, persen ->
+            tampilkanStatus("Gambar ${indeks + 1} dari $jumlah: $tahap", persen)
+        }) { berkas, galat ->
+            if (berkas != null) {
+                tambahGelembungAplikasi(null, berkas)
+                simpanPesan(Pesan("aplikasi", berkas = berkas.absolutePath))
+                gelembungStatus?.let { wadahChat.bringChildToFront(it) }
+                gulirKeBawah()
+            } else {
+                val pesan = galat ?: "Generate gagal. Coba lagi."
+                tambahGelembungSistem(pesan, error = true)
+                simpanPesan(Pesan("sistem", teks = pesan))
+                gelembungStatus?.let { wadahChat.bringChildToFront(it) }
+                gulirKeBawah()
             }
-            pelaksana.execute {
-                var key: String = keyAwal
-                for (i in 0 until jumlah) {
-                    runOnUiThread {
-                        tampilkanStatus(
-                            "Gambar ${i + 1} dari $jumlah: mengirim prompt...",
-                            30
-                        )
-                    }
-                    var percobaan = 0
-                    var beres = false
-                    while (!beres && percobaan < 2) {
-                        percobaan++
-                        try {
-                            val berkas = generateSatu(key, prompt, negatif, resolusi) { tahap, persen ->
-                                runOnUiThread {
-                                    tampilkanStatus(
-                                        "Gambar ${i + 1} dari $jumlah: $tahap",
-                                        persen
-                                    )
-                                }
-                            }
-                            runOnUiThread {
-                                tambahGelembungAplikasi(null, berkas)
-                                simpanPesan(
-                                    Pesan("aplikasi", berkas = berkas.absolutePath)
-                                )
-                                // Status tetap di paling bawah.
-                                gelembungStatus?.let { wadahChat.bringChildToFront(it) }
-                                gulirKeBawah()
-                            }
-                            beres = true
-                        } catch (e: KeyKedaluwarsa) {
-                            if (percobaan >= 2) {
-                                gagalGenerate(
-                                    "userKey Perchance kedaluwarsa dan " +
-                                        "verifikasi ulang gagal. Coba lagi " +
-                                        "sebentar lagi."
-                                )
-                                beres = true
-                            } else {
-                                val keyBaru = ambilUserKeySinkron()
-                                if (keyBaru == null) {
-                                    gagalGenerate(
-                                        "userKey kedaluwarsa, verifikasi " +
-                                            "ulang tidak selesai."
-                                    )
-                                    beres = true
-                                } else {
-                                    key = keyBaru
-                                }
-                            }
-                        } catch (e: Exception) {
-                            gagalGenerate(pesanGalat(e))
-                            beres = true
-                        }
-                    }
-                }
-                runOnUiThread { akhiriGenerate() }
-            }
+            generateBerurutan(indeks + 1, jumlah, prompt, negatif, resolusi)
         }
     }
 
@@ -710,124 +743,6 @@ class MainActivity : AppCompatActivity() {
             gelembungStatus?.let { wadahChat.bringChildToFront(it) }
             gulirKeBawah()
         }
-    }
-
-    private class KeyKedaluwarsa : Exception()
-
-    /** Versi sinkron untuk thread latar: tunggu callback ambilUserKey. */
-    private fun ambilUserKeySinkron(): String? {
-        val kunci = Object()
-        var hasilKey: String? = null
-        var selesai = false
-        runOnUiThread {
-            ambilUserKey(paksa = true) { key ->
-                synchronized(kunci) {
-                    hasilKey = key
-                    selesai = true
-                    kunci.notifyAll()
-                }
-            }
-        }
-        synchronized(kunci) {
-            val batas = System.currentTimeMillis() + 100_000
-            while (!selesai && System.currentTimeMillis() < batas) {
-                kunci.wait(1_000)
-            }
-        }
-        return hasilKey
-    }
-
-    private fun generateSatu(
-        userKey: String,
-        prompt: String,
-        negatif: String,
-        resolusi: String,
-        onTahap: (String, Int) -> Unit = { _, _ -> }
-    ): File {
-        val requestId = Random.nextDouble().toString()
-        val body = JSONObject()
-            .put("prompt", prompt)
-            .put("negativePrompt", negatif)
-            .put("seed", -1)
-            .put("resolution", resolusi)
-            .put("guidanceScale", 7)
-            .put("channel", "ai-text-to-image-generator")
-            .put("subChannel", "public")
-            .put("userKey", userKey)
-            .put("adAccessCode", "")
-            .put("requestId", requestId)
-            .toString()
-
-        val url = "https://image-generation.perchance.org/api/generate" +
-            "?userKey=" + URLEncoder.encode(userKey, "UTF-8") +
-            "&requestId=" + URLEncoder.encode(requestId, "UTF-8") +
-            "&adAccessCode=&__cacheBust=" + Random.nextDouble()
-
-        onTahap("menunggu server Perchance... (biasanya 10-30 detik)", 60)
-        val (kode, teks) = permintaanHttp(url, body)
-        if (teks.contains("invalid_key") || teks.contains("not_verified")) {
-            throw KeyKedaluwarsa()
-        }
-        if (kode == 403 || teks.contains("Just a moment")) {
-            throw KeyKedaluwarsa()
-        }
-        val json = try {
-            JSONObject(teks)
-        } catch (e: Exception) {
-            throw Exception("Balasan Perchance tidak terbaca (HTTP $kode).")
-        }
-        val status = json.optString("status")
-        if (status != "success") {
-            if (status.contains("invalid") || status.contains("verif")) throw KeyKedaluwarsa()
-            throw Exception("Perchance menolak: ${status.ifBlank { "status kosong" }} (HTTP $kode).")
-        }
-        var unduh = json.optString("imageDownloadUrl")
-        if (unduh.isBlank()) {
-            val id = json.optString("imageId")
-            if (id.isBlank()) throw Exception("Perchance tidak memberi tautan gambar.")
-            unduh = "/api/downloadTemporaryImage?imageId=" + URLEncoder.encode(id, "UTF-8")
-        }
-        val urlGambar = if (unduh.startsWith("http")) unduh
-            else "https://image-generation.perchance.org" + unduh
-        onTahap("mengunduh gambar...", 90)
-        val (kodeGambar, bytes) = permintaanHttpBytes(urlGambar)
-        if (kodeGambar != 200 || bytes.isEmpty()) {
-            throw Exception("Unduh gambar gagal (HTTP $kodeGambar).")
-        }
-        val ekstensi = json.optString("fileExtension", "jpeg").ifBlank { "jpeg" }
-        val folder = File(filesDir, "riwayat").apply { mkdirs() }
-        val berkas = File(folder, "perchance-${System.currentTimeMillis()}-${Random.nextInt(100000)}.$ekstensi")
-        berkas.writeBytes(bytes)
-        onTahap("gambar tiba", 100)
-        return berkas
-    }
-
-    private fun permintaanHttp(url: String, body: String?): Pair<Int, String> {
-        val (kode, bytes) = permintaanHttpBytes(url, body)
-        return kode to String(bytes, Charsets.UTF_8)
-    }
-
-    private fun permintaanHttpBytes(url: String, body: String? = null): Pair<Int, ByteArray> {
-        val koneksi = URL(url).openConnection() as HttpURLConnection
-        koneksi.connectTimeout = 30_000
-        koneksi.readTimeout = 180_000
-        koneksi.setRequestProperty("User-Agent", webVerifikasi.settings.userAgentString ?: "Mozilla/5.0")
-        koneksi.setRequestProperty("Referer", "https://image-generation.perchance.org/embed")
-        koneksi.setRequestProperty("Origin", "https://image-generation.perchance.org")
-        val cookie = CookieManager.getInstance()
-            .getCookie("https://image-generation.perchance.org")
-        if (!cookie.isNullOrBlank()) koneksi.setRequestProperty("Cookie", cookie)
-        if (body != null) {
-            koneksi.requestMethod = "POST"
-            koneksi.doOutput = true
-            koneksi.setRequestProperty("Content-Type", "text/plain;charset=UTF-8")
-            koneksi.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        }
-        val kode = koneksi.responseCode
-        val aliran = if (kode in 200..299) koneksi.inputStream else koneksi.errorStream
-        val bytes = aliran?.readBytes() ?: ByteArray(0)
-        koneksi.disconnect()
-        return kode to bytes
     }
 
     private fun pesanGalat(e: Exception): String {
