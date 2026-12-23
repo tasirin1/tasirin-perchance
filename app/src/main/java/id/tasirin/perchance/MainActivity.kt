@@ -20,6 +20,10 @@ import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.ConsoleMessage
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -110,6 +114,8 @@ class MainActivity : AppCompatActivity() {
     private val pelaksana = Executors.newSingleThreadExecutor()
     private val penangan = Handler(Looper.getMainLooper())
     private var sedangGenerate = false
+    private val logDiagnostik = mutableListOf<String>()
+    private var cobaLagiTertunda: (() -> Unit)? = null
 
     // Pengaturan terpilih (tersimpan lokal).
     private var indeksGaya = 1 // Painted Anime
@@ -145,6 +151,9 @@ class MainActivity : AppCompatActivity() {
         tombolKirim.setOnClickListener { kirimPrompt() }
         findViewById<Button>(R.id.tombolBersihkan).setOnClickListener {
             konfirmasiBersihkan()
+        }
+        findViewById<Button>(R.id.tombolLog).setOnClickListener {
+            tampilkanLogDiagnostik()
         }
 
         muatPercakapan()
@@ -323,7 +332,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Gelembung sistem di tengah (verifikasi, info, error). */
-    private fun tambahGelembungSistem(teks: String, error: Boolean = false) {
+    private fun tambahGelembungSistem(
+        teks: String,
+        error: Boolean = false,
+        cobaLagi: (() -> Unit)? = null
+    ) {
+        val isi = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundResource(R.drawable.bg_gelembung_sistem)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+        }
         val gelembung = TextView(this).apply {
             text = teks
             setTextColor(
@@ -331,9 +350,42 @@ class MainActivity : AppCompatActivity() {
             )
             textSize = 13f
             gravity = Gravity.CENTER
-            setBackgroundResource(R.drawable.bg_gelembung_sistem)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
             maxWidth = lebarMaksGelembung()
+            if (error) {
+                setOnLongClickListener {
+                    tampilkanLogDiagnostik()
+                    true
+                }
+            }
+        }
+        isi.addView(gelembung)
+        if (error) {
+            isi.addView(TextView(this).apply {
+                text = "Tekan lama pesan ini untuk log diagnostik"
+                setTextColor(Color.parseColor("#9CA3AF"))
+                textSize = 11f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, 0)
+            })
+        }
+        if (cobaLagi != null) {
+            isi.addView(Button(this).apply {
+                text = "Coba lagi"
+                isAllCaps = false
+                textSize = 13f
+                setOnClickListener {
+                    if (sedangGenerate) {
+                        cobaLagiTertunda = cobaLagi
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Menunggu generate berjalan selesai dulu ya sayang",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        cobaLagi()
+                    }
+                }
+            })
         }
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -342,10 +394,48 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
-            addView(gelembung)
+            addView(isi)
             wadahChat.addView(this)
         }
         gulirKeBawah()
+    }
+
+    private fun catatLog(pesan: String) {
+        val jam = java.text.SimpleDateFormat(
+            "HH:mm:ss", java.util.Locale.US
+        ).format(java.util.Date())
+        // Jangan pernah mencatat userKey/token/URL bertanda tangan.
+        val bersih = pesan
+            .replace(Regex("userKey=[^&\s]+"), "userKey=<disembunyikan>")
+            .replace(Regex("token=[^&\s]+"), "token=<disembunyikan>")
+            .take(500)
+        synchronized(logDiagnostik) {
+            logDiagnostik.add("$jam $bersih")
+            while (logDiagnostik.size > 120) logDiagnostik.removeAt(0)
+        }
+    }
+
+    private fun tampilkanLogDiagnostik() {
+        val teks = synchronized(logDiagnostik) {
+            if (logDiagnostik.isEmpty()) {
+                "Belum ada log. Coba generate satu gambar dulu ya sayang."
+            } else {
+                logDiagnostik.joinToString("\n")
+            }
+        }
+        val tampilan = TextView(this).apply {
+            text = teks
+            textSize = 12f
+            setTextColor(Color.parseColor("#E5E7EB"))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            setTextIsSelectable(true)
+        }
+        val gulir = ScrollView(this).apply { addView(tampilan) }
+        AlertDialog.Builder(this)
+            .setTitle("Log diagnostik")
+            .setView(gulir)
+            .setPositiveButton("Tutup", null)
+            .show()
     }
 
     /**
@@ -509,34 +599,90 @@ class MainActivity : AppCompatActivity() {
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
         s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.mediaPlaybackRequiresUserGesture = false
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webVerifikasi, true)
-        webVerifikasi.webViewClient = WebViewClient()
+        webVerifikasi.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(pesan: ConsoleMessage?): Boolean {
+                val teks = pesan?.message().orEmpty()
+                if (teks.isNotBlank()) {
+                    catatLog("konsol embed: ${teks.take(240)}")
+                }
+                return true
+            }
+        }
+        webVerifikasi.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                catatLog("halaman embed selesai dimuat")
+                // Tangkap postMessage hasil dari embed bila ada.
+                view?.evaluateJavascript(
+                    "(function(){if(window.__tasirinDengar)return;" +
+                        "window.__tasirinDengar=true;window.__tasirinPesan='';" +
+                        "window.addEventListener('message',function(e){" +
+                        "try{window.__tasirinPesan=JSON.stringify(e.data).substring(0,2000)}" +
+                        "catch(x){}});})()",
+                    null
+                )
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                if (request?.isForMainFrame == true) {
+                    catatLog(
+                        "galat muat embed: ${error?.errorCode} " +
+                            "${error?.description}"
+                    )
+                }
+            }
+        }
     }
 
     private fun sembunyikanVerifikasi() {
-        webVerifikasi.alpha = 0f
+        // Tetap ter-layout (bukan GONE) supaya timer/IntersectionObserver
+        // embed tidak berhenti, tetapi tidak menutupi chat.
+        val lp = webVerifikasi.layoutParams as android.widget.FrameLayout.LayoutParams
+        lp.height = dp(1)
+        lp.gravity = Gravity.BOTTOM
+        webVerifikasi.layoutParams = lp
+        webVerifikasi.alpha = 0.01f
         webVerifikasi.isClickable = false
+        webVerifikasi.isFocusable = false
         tombolTutupVerifikasi.visibility = View.GONE
     }
 
-    private fun tampilkanVerifikasi() {
+    private fun tampilkanVerifikasi(alasan: String) {
+        val lp = webVerifikasi.layoutParams as android.widget.FrameLayout.LayoutParams
+        lp.height = (resources.displayMetrics.heightPixels * 0.48f).toInt()
+        lp.gravity = Gravity.BOTTOM
+        webVerifikasi.layoutParams = lp
         webVerifikasi.alpha = 1f
         webVerifikasi.isClickable = true
+        webVerifikasi.isFocusable = true
+        webVerifikasi.isFocusableInTouchMode = true
+        webVerifikasi.bringToFront()
         tombolTutupVerifikasi.visibility = View.VISIBLE
+        tombolTutupVerifikasi.bringToFront()
+        catatLog("panel verifikasi ditampilkan: $alasan")
         tambahGelembungSistem(
-            "Verifikasi sekali ya sayang: selesaikan pemeriksaan di " +
-                "layar ini, sesudah itu generate jalan sendiri."
+            "Ketuk verifikasinya ya sayang 💗 Selesaikan pemeriksaan " +
+                "di panel bawah ini, sesudah lolos generate lanjut sendiri."
         )
     }
 
     /**
-     * Generate satu gambar lewat embed resmi Perchance di WebView
-     * tersembunyi. Embed menangani verifikasi Turnstile, userKey,
-     * dan versi klien yang diminta server, lalu hasil gambar dibaca
-     * dari elemen gambar hasil (data URL). Status mentah server
-     * (mis. client_update_required) tidak pernah ditampilkan apa
-     * adanya ke pengguna. Callback di thread utama.
+     * Generate satu gambar lewat embed resmi Perchance.
+     *
+     * Bukti lapangan v0.3.1: progress berhenti di "menunggu server
+     * 60%" karena (1) deteksi verifikasi hanya mencari kata "Verify"
+     * sehingga "Verification in progress" lolos, (2) WebView alpha 0
+     * tidak bisa diketuk, (3) hasil blob:/http tidak ditangani,
+     * (4) tahap statis sampai timeout 3 menit. Versi ini menampilkan
+     * panel embed saat verifikasi terdeteksi atau tidak ada kemajuan,
+     * menghitung detik berjalan, timeout per tahap, dan membaca
+     * hasil data URL / blob / URL unduhan / postMessage.
      */
     private fun generateViaEmbed(
         prompt: String,
@@ -546,6 +692,7 @@ class MainActivity : AppCompatActivity() {
         selesai: (File?, String?) -> Unit
     ) {
         onTahap("verifikasi sesi Perchance...", 10)
+        catatLog("mulai generate resolusi=$resolusi")
         val hash = JSONObject()
             .put("prompt", prompt)
             .put("seed", -1)
@@ -557,107 +704,254 @@ class MainActivity : AppCompatActivity() {
             .toString()
         val url = "https://image-generation.perchance.org/embed#" +
             URLEncoder.encode(hash, "UTF-8")
+        sembunyikanVerifikasi()
         webVerifikasi.loadUrl(url)
 
         val mulai = System.currentTimeMillis()
         var sudahDitampilkan = false
-        var tahapTerakhir = ""
+        var verifikasiLolosPada = 0L
+        var logTerakhir = ""
+        var selesaiSudah = false
+
+        fun akhiri(berkas: File?, galat: String?) {
+            if (selesaiSudah) return
+            selesaiSudah = true
+            sembunyikanVerifikasi()
+            catatLog(
+                if (berkas != null) "generate berhasil: ${berkas.name}"
+                else "generate gagal: $galat"
+            )
+            selesai(berkas, galat)
+        }
+
+        fun simpanDataUrl(src: String) {
+            onTahap("mengunduh gambar...", 90)
+            pelaksana.execute {
+                try {
+                    val bytes = Base64.decode(
+                        src.substringAfter(","), Base64.DEFAULT
+                    )
+                    if (bytes.size < 1024) throw Exception("gambar terlalu kecil")
+                    val ekstensi =
+                        if (src.startsWith("data:image/png")) "png" else "jpeg"
+                    val folder = File(filesDir, "riwayat").apply { mkdirs() }
+                    val berkas = File(
+                        folder,
+                        "perchance-${System.currentTimeMillis()}-" +
+                            "${Random.nextInt(100000)}.$ekstensi"
+                    )
+                    berkas.writeBytes(bytes)
+                    runOnUiThread {
+                        onTahap("gambar tiba", 100)
+                        akhiri(berkas, null)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        akhiri(null, "Gambar hasil tidak terbaca. Coba lagi ya sayang.")
+                    }
+                }
+            }
+        }
+
+        fun unduhUrl(src: String) {
+            onTahap("mengunduh gambar...", 90)
+            pelaksana.execute {
+                try {
+                    val koneksi = java.net.URL(src).openConnection().apply {
+                        connectTimeout = 20_000
+                        readTimeout = 60_000
+                    }
+                    val bytes = koneksi.getInputStream().use { it.readBytes() }
+                    if (bytes.size < 1024) throw Exception("gambar terlalu kecil")
+                    val ekstensi =
+                        if (src.contains(".png", ignoreCase = true)) "png" else "jpeg"
+                    val folder = File(filesDir, "riwayat").apply { mkdirs() }
+                    val berkas = File(
+                        folder,
+                        "perchance-${System.currentTimeMillis()}-" +
+                            "${Random.nextInt(100000)}.$ekstensi"
+                    )
+                    berkas.writeBytes(bytes)
+                    runOnUiThread {
+                        onTahap("gambar tiba", 100)
+                        akhiri(berkas, null)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        akhiri(
+                            null,
+                            "Gambar jadi tapi gagal diunduh (${e.message}). " +
+                                "Coba lagi ya sayang."
+                        )
+                    }
+                }
+            }
+        }
+
         fun periksa() {
+            if (selesaiSudah) return
+            // Probe: judul, teks, iframe Turnstile, gambar hasil
+            // (data/blob/http), postMessage. Blob diubah jadi data
+            // URL di dalam halaman karena tidak bisa dibaca native.
             val js = "(function(){try{" +
+                "var imgs=[].slice.call(document.images||[]);" +
                 "var img=document.getElementById('resultImgEl')||" +
-                "document.querySelector('img[src^=\"data:image\"]');" +
-                "var src=img?(img.getAttribute('src')||''):'';" +
-                "var tunggu=document.getElementById('waitingContentEl');" +
+                "imgs.filter(function(i){return i.naturalWidth>50&&" +
+                "(i.src.indexOf('data:image')===0||i.src.indexOf('blob:')===0||" +
+                "i.src.indexOf('http')===0)})[0];" +
+                "var src=img?(img.getAttribute('src')||img.src||''):'';" +
+                "if(src.indexOf('blob:')===0&&!window.__tasirinBlob){" +
+                "window.__tasirinBlob='memuat';" +
+                "fetch(src).then(function(r){return r.blob()}).then(function(b){" +
+                "var fr=new FileReader();fr.onload=function(){" +
+                "window.__tasirinBlob=fr.result};fr.readAsDataURL(b)});" +
+                "src='';}" +
+                "if(window.__tasirinBlob&&window.__tasirinBlob.indexOf('data:image')===0)" +
+                "src=window.__tasirinBlob;" +
+                "var frames=[].slice.call(document.querySelectorAll('iframe'));" +
+                "var turnstile=frames.some(function(f){return " +
+                "(f.src||'').indexOf('challenges.cloudflare')>=0||" +
+                "(f.title||'').toLowerCase().indexOf('cloudflare')>=0})||" +
+                "!!document.querySelector('.cf-turnstile,[data-sitekey]');" +
                 "var teks=document.body?document.body.innerText:'';" +
-                "return JSON.stringify({src:src," +
-                "tunggu:tunggu?tunggu.innerText.substring(0,200):''," +
-                "teks:teks.substring(0,500)});" +
-                "}catch(e){return JSON.stringify({src:'',tunggu:'',teks:''})}})()"
+                "return JSON.stringify({src:src,turnstile:turnstile," +
+                "judul:document.title||'',siap:document.readyState||''," +
+                "pesan:(window.__tasirinPesan||'').substring(0,1000)," +
+                "teks:teks.substring(0,1000)});" +
+                "}catch(e){return JSON.stringify({src:'',turnstile:false," +
+                "judul:'',siap:'galat:'+e,teks:'',pesan:''})}})()"
             webVerifikasi.evaluateJavascript(js) { mentah ->
+                if (selesaiSudah) return@evaluateJavascript
                 var src = ""
                 var teks = ""
+                var judul = ""
+                var pesan = ""
+                var turnstile = false
                 try {
                     val luar = org.json.JSONTokener(mentah ?: "null").nextValue()
                     val obj = JSONObject(luar as String)
                     src = obj.optString("src")
-                    teks = obj.optString("teks") + " " + obj.optString("tunggu")
+                    teks = obj.optString("teks")
+                    judul = obj.optString("judul")
+                    pesan = obj.optString("pesan")
+                    turnstile = obj.optBoolean("turnstile")
                 } catch (e: Exception) {
                     // Halaman belum siap; lanjut polling.
                 }
+                val gabungan = "$judul $teks $pesan"
+                val lewat = System.currentTimeMillis() - mulai
+                val detik = (lewat / 1000).toInt()
+
+                val ringkas = "probe ${detik}d judul=${judul.take(60)} " +
+                    "turnstile=$turnstile src=${src.take(24)} " +
+                    "teks=${teks.replace(Regex("\\s+"), " ").take(160)}"
+                if (ringkas != logTerakhir && detik % 5 == 0) {
+                    logTerakhir = ringkas
+                    catatLog(ringkas)
+                }
+
+                // Hasil dari postMessage (data URL / URL permanen).
+                if (src.isBlank() && pesan.isNotBlank()) {
+                    val cocokData = Regex(
+                        "data:image/(?:jpeg|png);base64,[A-Za-z0-9+/=]+"
+                    ).find(pesan)?.value
+                    val cocokUrl = Regex(
+                        "https://[^\"'\\s]+\\.(?:jpe?g|png)(?:\\?[^\"'\\s]*)?"
+                    ).find(pesan)?.value
+                    src = cocokData ?: cocokUrl ?: ""
+                }
+
+                val butuhVerifikasi = turnstile ||
+                    gabungan.contains("verification in progress", true) ||
+                    gabungan.contains("verify you are human", true) ||
+                    gabungan.contains("just a moment", true) ||
+                    gabungan.contains("checking your browser", true) ||
+                    gabungan.contains("waited too long for token", true)
+
                 when {
-                    src.startsWith("data:image") && src.contains(",") -> {
-                        sembunyikanVerifikasi()
-                        onTahap("mengunduh gambar...", 90)
-                        pelaksana.execute {
-                            try {
-                                val b64 = src.substringAfter(",")
-                                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                val ekstensi =
-                                    if (src.startsWith("data:image/png")) "png" else "jpeg"
-                                val folder = File(filesDir, "riwayat").apply { mkdirs() }
-                                val berkas = File(
-                                    folder,
-                                    "perchance-${System.currentTimeMillis()}-" +
-                                        "${Random.nextInt(100000)}.$ekstensi"
+                    src.startsWith("data:image") && src.contains(",") &&
+                        src.length > 5000 -> simpanDataUrl(src)
+                    src.startsWith("http") &&
+                        (src.contains(".jpg", true) ||
+                            src.contains(".jpeg", true) ||
+                            src.contains(".png", true)) -> unduhUrl(src)
+                    gabungan.contains("client_update_required") -> akhiri(
+                        null,
+                        "Server Perchance meminta pembaruan klien dan " +
+                            "menolak cara ini. Perchance berubah lagi; " +
+                            "aplikasi perlu diperbarui. Log diagnostik " +
+                            "bisa dilihat dengan menekan lama pesan ini."
+                    )
+                    gabungan.contains("too_many_requests") -> akhiri(
+                        null,
+                        "Perchance lagi membatasi permintaan (too many " +
+                            "requests). Tunggu sebentar lalu coba lagi ya sayang."
+                    )
+                    butuhVerifikasi && lewat > 90_000 && sudahDitampilkan ->
+                        akhiri(
+                            null,
+                            "Verifikasi Perchance tidak lolos dalam 90 detik. " +
+                                "Coba lagi dan ketuk checkbox verifikasinya " +
+                                "bila muncul ya sayang."
+                        )
+                    lewat > 150_000 -> akhiri(
+                        null,
+                        "Generate tidak selesai dalam 150 detik " +
+                            "(tahap terakhir: menunggu server). " +
+                            "Coba lagi ya sayang; log diagnostik bisa " +
+                            "dilihat dengan menekan lama pesan ini."
+                    )
+                    else -> {
+                        if (butuhVerifikasi) {
+                            if (!sudahDitampilkan && lewat > 4_000) {
+                                sudahDitampilkan = true
+                                tampilkanVerifikasi(
+                                    "terdeteksi Turnstile/verifikasi pada ${detik}d"
                                 )
-                                berkas.writeBytes(bytes)
-                                runOnUiThread {
-                                    onTahap("gambar tiba", 100)
-                                    selesai(berkas, null)
-                                }
-                            } catch (e: Exception) {
-                                runOnUiThread {
-                                    selesai(null, "Gambar hasil tidak terbaca. Coba lagi.")
+                            }
+                            onTahap(
+                                "menunggu verifikasi... ${detik} detik " +
+                                    "(ketuk checkbox-nya ya sayang)",
+                                20
+                            )
+                        } else {
+                            if (sudahDitampilkan && verifikasiLolosPada == 0L) {
+                                verifikasiLolosPada = lewat
+                                sudahDitampilkan = false
+                                sembunyikanVerifikasi()
+                                catatLog("verifikasi lolos pada ${detik}d, panel disembunyikan")
+                                tambahGelembungSistem(
+                                    "Verifikasi lolos 💗 Generate lanjut sendiri ya sayang."
+                                )
+                            }
+                            // Tidak ada sinyal embed sama sekali dalam
+                            // 25 detik: tampilkan panel supaya pengguna
+                            // melihat sendiri keadaannya, bukan stuck.
+                            if (!sudahDitampilkan && lewat > 25_000 &&
+                                teks.isBlank() && judul.isBlank()
+                            ) {
+                                sudahDitampilkan = true
+                                tampilkanVerifikasi(
+                                    "tidak ada sinyal embed dalam ${detik}d"
+                                )
+                            }
+                            val tahap = when {
+                                lewat < 8_000 ->
+                                    "verifikasi sesi Perchance... ${detik} detik" to 10
+                                lewat < 20_000 ->
+                                    "mengirim prompt... ${detik} detik" to 30
+                                else -> {
+                                    // Bergerak jujur mengikuti waktu
+                                    // menunggu, mentok 85% sebelum
+                                    // gambar benar-benar tiba.
+                                    val persen = minOf(
+                                        85, 60 + ((lewat - 20_000) / 4_000).toInt()
+                                    )
+                                    "masih menunggu server Perchance... " +
+                                        "${detik} detik (biasanya 10-60 detik)" to persen
                                 }
                             }
-                        }
-                    }
-                    teks.contains("client_update_required") -> {
-                        sembunyikanVerifikasi()
-                        selesai(
-                            null,
-                            "Server Perchance meminta pembaruan klien dan " +
-                                "menolak cara lama. Aplikasi sudah memakai " +
-                                "embed resmi terbaru; bila pesan ini tetap " +
-                                "muncul, Perchance berubah lagi dan aplikasi " +
-                                "perlu diperbarui."
-                        )
-                    }
-                    teks.contains("too_many_requests") -> {
-                        sembunyikanVerifikasi()
-                        selesai(
-                            null,
-                            "Perchance lagi membatasi permintaan (too many " +
-                                "requests). Tunggu sebentar lalu coba lagi."
-                        )
-                    }
-                    System.currentTimeMillis() - mulai > 180_000 -> {
-                        sembunyikanVerifikasi()
-                        selesai(
-                            null,
-                            "Generate tidak selesai dalam 3 menit. Coba lagi; " +
-                                "bila muncul checkbox verifikasi, ketuk checkbox-nya."
-                        )
-                    }
-                    else -> {
-                        val lewat = System.currentTimeMillis() - mulai
-                        val tahap = when {
-                            lewat < 8_000 -> "verifikasi sesi Perchance..." to 10
-                            lewat < 20_000 -> "mengirim prompt..." to 30
-                            else -> "menunggu server Perchance... " +
-                                "(biasanya 10-60 detik)" to 60
-                        }
-                        if (tahap.first != tahapTerakhir) {
-                            tahapTerakhir = tahap.first
                             onTahap(tahap.first, tahap.second)
-                        }
-                        if (!sudahDitampilkan && lewat > 8_000 &&
-                            (teks.contains("Verify", ignoreCase = true) ||
-                                teks.contains("human", ignoreCase = true) ||
-                                teks.contains("Just a moment", ignoreCase = true))
-                        ) {
-                            sudahDitampilkan = true
-                            tampilkanVerifikasi()
                         }
                         penangan.postDelayed({ periksa() }, 1_000)
                     }
@@ -719,7 +1013,12 @@ class MainActivity : AppCompatActivity() {
                 gulirKeBawah()
             } else {
                 val pesan = galat ?: "Generate gagal. Coba lagi."
-                tambahGelembungSistem(pesan, error = true)
+                tambahGelembungSistem(pesan, error = true, cobaLagi = {
+                    sedangGenerate = true
+                    tombolKirim.isEnabled = false
+                    tombolKirim.alpha = 0.5f
+                    generateBerurutan(indeks, jumlah, prompt, negatif, resolusi)
+                })
                 simpanPesan(Pesan("sistem", teks = pesan))
                 gelembungStatus?.let { wadahChat.bringChildToFront(it) }
                 gulirKeBawah()
@@ -734,6 +1033,9 @@ class MainActivity : AppCompatActivity() {
         tombolKirim.isEnabled = true
         tombolKirim.alpha = 1f
         gulirKeBawah()
+        val tertunda = cobaLagiTertunda
+        cobaLagiTertunda = null
+        tertunda?.invoke()
     }
 
     private fun gagalGenerate(pesan: String) {

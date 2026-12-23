@@ -2,6 +2,26 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.3.2] - 2026-12-23
+
+### Diperbaiki
+
+- Generate stuck di "menunggu server 60%": deteksi verifikasi
+  melewatkan teks "Verification in progress" dan WebView alpha 0
+  tidak bisa diketuk. Panel embed kini ditampilkan saat Turnstile/
+  verifikasi terdeteksi (atau tidak ada sinyal embed 25 detik)
+  dengan pesan "ketuk verifikasinya ya sayang", lalu disembunyikan
+  lagi sesudah lolos.
+- Progress bar bergerak mengikuti detik berjalan (mentok 85%
+  sebelum gambar tiba), timeout verifikasi 90 detik dan total
+  150 detik dengan pesan Bahasa Indonesia + tombol Coba lagi di
+  gelembung error, bukan berhenti tanpa kabar.
+- Hasil gambar dibaca dari data URL, blob (diubah di halaman),
+  URL unduhan http, dan postMessage embed.
+- Log diagnostik lokal (tombol Log di kepala chat / tekan lama
+  gelembung error): tahap, probe embed, konsol, dan status server
+  tanpa userKey/token.
+
 ## [0.3.1] - 2026-12-23
 
 ### Diperbaiki

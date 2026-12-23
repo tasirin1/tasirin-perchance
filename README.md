@@ -24,13 +24,17 @@ Di belakang layar aplikasi memanggil API gambar Perchance langsung:
 
 embed resmi Perchance
 (`https://image-generation.perchance.org/embed`) yang berjalan di
-WebView tersembunyi. Embed itu klien terbaru Perchance sendiri, jadi
+WebView embed. Embed itu klien terbaru Perchance sendiri, jadi
 verifikasi Turnstile, `userKey`, dan versi klien selalu mengikuti
 server. Cara lama memanggil `verifyUser`/`generate` langsung sudah
 ditolak server dengan status `client_update_required` sejak klien
-berubah. Halaman Perchance tidak ditampilkan; yang tampil hanya UI
-native chatbot. Bila verifikasi meminta sentuhan pengguna, layar
-verifikasi ditampilkan sebentar untuk diketuk.
+berubah. Yang tampil UI native chatbot; panel embed hanya muncul
+sebentar bila verifikasi butuh ketukan pengguna (checkbox
+Turnstile), lalu disembunyikan lagi sesudah lolos. Jujur: jalur
+embed memang bisa meminta interaksi verifikasi, terutama generate
+pertama atau sesudah sesi kedaluwarsa. Bila generate gagal, ada
+tombol Coba lagi dan log diagnostik (tombol Log / tekan lama
+gelembung error).
 
 ## Catatan penting
 

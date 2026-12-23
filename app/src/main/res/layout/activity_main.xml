@@ -46,6 +46,17 @@
             </LinearLayout>
 
             <Button
+                android:id="@+id/tombolLog"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginEnd="8dp"
+                android:background="@drawable/bg_chip"
+                android:text="Log"
+                android:textAllCaps="false"
+                android:textColor="#D1D5DB"
+                android:textSize="13sp" />
+
+            <Button
                 android:id="@+id/tombolBersihkan"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
@@ -140,13 +151,15 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- WebView tersembunyi hanya untuk verifikasi Cloudflare dan
-         mengambil userKey; halaman Perchance tidak ditampilkan. -->
+    <!-- WebView embed Perchance: biasanya 1dp di bawah (tetap
+         ter-layout supaya timer embed jalan), ditampilkan sebagai
+         panel bawah hanya saat verifikasi butuh ketukan pengguna. -->
     <WebView
         android:id="@+id/webVerifikasi"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
-        android:alpha="0"
+        android:layout_height="1dp"
+        android:layout_gravity="bottom"
+        android:alpha="0.01"
         android:clickable="false"
         android:focusable="false" />
 
