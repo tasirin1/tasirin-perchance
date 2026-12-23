@@ -406,8 +406,8 @@ class MainActivity : AppCompatActivity() {
         ).format(java.util.Date())
         // Jangan pernah mencatat userKey/token/URL bertanda tangan.
         val bersih = pesan
-            .replace(Regex("userKey=[^&\s]+"), "userKey=<disembunyikan>")
-            .replace(Regex("token=[^&\s]+"), "token=<disembunyikan>")
+            .replace(Regex("userKey=[^&\\s]+"), "userKey=<disembunyikan>")
+            .replace(Regex("token=[^&\\s]+"), "token=<disembunyikan>")
             .take(500)
         synchronized(logDiagnostik) {
             logDiagnostik.add("$jam $bersih")
