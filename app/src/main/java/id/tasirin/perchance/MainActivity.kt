@@ -748,10 +748,10 @@ class MainActivity : AppCompatActivity() {
             f.className='text-to-image-plugin-image-iframe '+iframeId;
             f.setAttribute('allow','clipboard-write');
             f.onload=function(){catat('iframe embed termuat');};
-            f.src=${'$'}URL_EMBED;
+            f.src=${JSONObject.quote(urlEmbed)};
             document.body.appendChild(f);
             </script></body></html>
-        """.replace("$URL_EMBED", JSONObject.quote(urlEmbed))
+        """
         // Panel tampil sejak awal: embed butuh terlihat untuk
         // inisialisasi/Turnstile, bukan 1dp alpha 0,01.
         tampilkanVerifikasi("generate dimulai", denganPesan = false)
