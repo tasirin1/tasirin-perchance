@@ -25,8 +25,11 @@ Di belakang layar aplikasi memakai embed resmi Perchance
 di dalam halaman induk lokal, meniru cara text-to-image-plugin
 resmi: hash berisi `saveChannel`/`iframeId`/`requestId`, halaman
 induk membalas pesan `readyForData` dari embed dengan
-`originNotify`, dan hasil diterima lewat pesan
-`finished`/`dataUrl`. Tanpa halaman induk itu embed berhenti di
+`originNotify`, membalas `textEncoderRequest` dengan
+`textEncoderAck` + host text encoder dari server gambar, dan
+membalas `plsGibAccessCodeForAdPoweredStuff` dengan kode dari
+`/api/getAccessCodeForAdPoweredStuff`; hasil diterima lewat
+pesan `finished`/`dataUrl`. Tanpa halaman induk itu embed berhenti di
 teks "Starting..." selamanya. Panel embed ditampilkan selama
 generate supaya inisialisasi dan verifikasi Turnstile terlihat
 dan bisa diketuk pengguna, lalu disembunyikan lagi sesudah

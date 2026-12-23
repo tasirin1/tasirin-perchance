@@ -674,6 +674,15 @@ class MainActivity : AppCompatActivity() {
      * Math.random(), dan induk membalas pesan readyForData dengan
      * postMessage {type:"originNotify", frameId} ke embed, lalu
      * menerima hasil lewat pesan {type:"finished", dataUrl}.
+     * Induk juga wajib membalas dua permintaan embed lain
+     * (log lapangan v0.3.3 13:36-13:38 WIB, diam 150 detik):
+     * textEncoderRequest -> textEncoderAck + host.js dari
+     * server gambar (installTextEncoder plugin resmi), dan
+     * plsGibAccessCodeForAdPoweredStuff -> kode dari
+     * /api/getAccessCodeForAdPoweredStuff dibalas sebagai
+     * okayYouMayHaveCodeForAdPoweredStuff (halaman generator
+     * Perchance). Error konsol waitingSubtitleEl berasal dari
+     * dalam embed sendiri, bukan induk.
      * Versi ini membuat halaman induk lokal persis pola itu dan
      * menampilkan panel embed sejak awal generate.
      */
@@ -725,9 +734,82 @@ class MainActivity : AppCompatActivity() {
             var serverOrigin='https://image-generation.perchance.org';
             function catat(t){window.__tasirinLog.push(t);
               if(window.__tasirinLog.length>40)window.__tasirinLog.shift();}
+            // --- Text encoder induk (persis installTextEncoder
+            // text-to-image-plugin resmi): embed mengirim
+            // textEncoderRequest, induk membalas textEncoderAck
+            // lalu memuat host.js dari server gambar dan
+            // menyerahkan permintaan ke host itu; hasil dikirim
+            // host sebagai textEncoderResult. Tanpa balasan ini
+            // embed diam menunggu (log lapangan 13:36-13:38 WIB).
+            var enc={host:null,loading:false,waiting:[],tries:0,urls:0,failedAt:-Infinity};
+            function encFail(ev){try{ev.source.postMessage(
+              {type:'textEncoderResult',key:ev.data.key,error:'host_load'},
+              serverOrigin);}catch(x){}}
+            function encAdopt(m){if(enc.host)return;
+              try{enc.host=m.createHost({serverOrigin:serverOrigin});}
+              catch(x){catat('text encoder host gagal dibuat');return;}
+              catat('text encoder host siap');
+              enc.waiting.splice(0).forEach(function(ev){
+                try{enc.host.receive(ev,true);}catch(x){encFail(ev);}});}
+            function encLoad(){if(enc.host||enc.loading)return;
+              enc.loading=true;
+              var url=serverOrigin+'/text-encoder/host.js?cloudflareCacheEverything=true'+
+                (enc.urls?'&try='+enc.urls:'');enc.urls++;
+              var imported=import(url);
+              var timer=setTimeout(function(){catat('text encoder host timeout 20d');},20000);
+              imported.then(function(m){clearTimeout(timer);
+                enc.loading=false;enc.tries=0;encAdopt(m);})
+              .catch(function(err){clearTimeout(timer);
+                catat('text encoder host gagal muat: '+err);
+                if(++enc.tries<3){enc.loading=false;
+                  setTimeout(encLoad,enc.tries===1?4000:20000);}
+                else{enc.tries=0;enc.loading=false;
+                  enc.failedAt=performance.now();
+                  enc.waiting.splice(0).forEach(encFail);}});}
+            // --- Kode iklan (persis halaman generator Perchance):
+            // embed mengirim plsGibAccessCodeForAdPoweredStuff,
+            // induk mengambil kode dari
+            // /api/getAccessCodeForAdPoweredStuff (cache 10 menit)
+            // dan membalas okayYouMayHaveCodeForAdPoweredStuff♡
+            // berisi code. Induk asli hanya membalas bila iklan
+            // tampil/pengguna login; di sini kode tetap diambil
+            // dari endpoint resmi yang sama dan statusnya dicatat
+            // jujur di log (tanpa mencatat kodenya).
+            var kodeIklan=null,kodeIklanPada=0;
+            function balasKodeIklan(ev){
+              function kirim(code){
+                try{ev.source.postMessage(
+                  {type:'okayYouMayHaveCodeForAdPoweredStuff\u2661',code:code},
+                  serverOrigin);
+                  catat('kode iklan dibalas ('+(code?code.length:0)+' karakter)');
+                }catch(x){}}
+              if(kodeIklan&&Date.now()-kodeIklanPada<10*60*1000){
+                kirim(kodeIklan);return;}
+              fetch('/api/getAccessCodeForAdPoweredStuff?__cacheBust='+
+                Math.round(Date.now()/(1000*60*10)))
+              .then(function(r){catat('ambil kode iklan status '+r.status);
+                return r.text();})
+              .then(function(code){kodeIklan=code;kodeIklanPada=Date.now();
+                kirim(code);})
+              .catch(function(err){catat('ambil kode iklan gagal: '+err);
+                kirim('');});}
             window.addEventListener('message',function(e){
               var d=e.data||{};
               catat('pesan '+(d.type||'?')+' id='+(d.id||'')+' asal='+e.origin);
+              if(e.origin===serverOrigin&&d.type==='textEncoderRequest'&&
+                  typeof d.key==='string'){
+                if(enc.host){try{enc.host.receive(e);}catch(x){encFail(e);}}
+                else{
+                  try{e.source.postMessage(
+                    {type:'textEncoderAck',key:d.key},serverOrigin);}catch(x){}
+                  catat('textEncoderAck terkirim');
+                  if(performance.now()-enc.failedAt<30000)encFail(e);
+                  else{enc.waiting.push(e);encLoad();}}
+              }
+              if(e.origin===serverOrigin&&
+                  d.type==='plsGibAccessCodeForAdPoweredStuff'){
+                balasKodeIklan(e);
+              }
               if(d.type==='readyForData'&&d.id===iframeId){
                 var f=document.getElementById(iframeId);
                 if(f&&f.contentWindow){

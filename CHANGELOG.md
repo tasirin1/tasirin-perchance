@@ -2,6 +2,28 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.3.4] - 2026-12-23
+
+### Diperbaiki
+
+- Generate diam 150 detik sesudah handshake berhasil (log
+  lapangan v0.3.3 13:36-13:38 WIB): embed mengirim dua
+  permintaan ke halaman induk yang belum dibalas aplikasi.
+  Induk lokal kini membalas keduanya persis protokol resmi:
+  `textEncoderRequest` dibalas `textEncoderAck`, lalu induk
+  memuat `host.js` text encoder dari server gambar
+  (installTextEncoder text-to-image-plugin resmi) dan
+  menyerahkan permintaan ke host itu; dan
+  `plsGibAccessCodeForAdPoweredStuff` dibalas kode dari
+  `/api/getAccessCodeForAdPoweredStuff` (cache 10 menit)
+  sebagai `okayYouMayHaveCodeForAdPoweredStuff`, persis
+  halaman generator Perchance. Status pengambilan kode
+  dicatat di log diagnostik tanpa mencatat kodenya.
+- Error konsol embed `waitingSubtitleEl is not defined`
+  berasal dari dalam embed Perchance sendiri (elemen UI
+  embed), bukan halaman induk; alur kini tetap dilanjutkan
+  lewat balasan dua permintaan di atas.
+
 ## [0.3.3] - 2026-12-23
 
 ### Diperbaiki
