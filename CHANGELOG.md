@@ -2,6 +2,29 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.4.0] - 2026-12-23
+
+### Diubah
+
+- Server gambar diganti dari Perchance ke Pollinations atas
+  pilihan owner (verifikasi embed Perchance terlalu ribet:
+  handshake, Turnstile, text encoder, kode iklan). Generate
+  kini native HTTP ke jalur gratis klasik resmi
+  `GET https://image.pollinations.ai/prompt/{prompt}` model
+  `sana`, tanpa akun/kunci/WebView. Terverifikasi uji curl
+  2026-12-23: HTTP 200 `image/jpeg` 768x768.
+- Batas anonim Pollinations 1 gambar per 45 detik per jaringan
+  (HTTP 402 `FREE_LIMIT`): jumlah gambar lebih dari 1 diberi
+  jeda otomatis antar gambar, dan pesan error menampilkan
+  sisa tunggu dari server. Filter konten Pollinations lebih
+  ketat; penolakan prompt ditampilkan sebagai pesan Bahasa
+  Indonesia.
+- Prompt negatif digabung sebagai `avoid: ...` karena API
+  Pollinations tidak punya parameter prompt negatif.
+- Kode embed/WebView/Turnstile Perchance dibuang. UI chatbot,
+  progress bar tahap, tombol Coba lagi, dan log diagnostik
+  (endpoint/model/status HTTP/ukuran gambar) dipertahankan.
+
 ## [0.3.4] - 2026-12-23
 
 ### Diperbaiki

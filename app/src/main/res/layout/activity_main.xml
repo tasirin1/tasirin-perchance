@@ -40,7 +40,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Chat gambar AI lewat server Perchance"
+                    android:text="Chat gambar AI lewat server Pollinations"
                     android:textColor="#9CA3AF"
                     android:textSize="13sp" />
             </LinearLayout>
@@ -151,24 +151,4 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- WebView embed Perchance: biasanya 1dp di bawah (tetap
-         ter-layout supaya timer embed jalan), ditampilkan sebagai
-         panel bawah hanya saat verifikasi butuh ketukan pengguna. -->
-    <WebView
-        android:id="@+id/webVerifikasi"
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:layout_gravity="bottom"
-        android:alpha="0.01"
-        android:clickable="false"
-        android:focusable="false" />
-
-    <Button
-        android:id="@+id/tombolTutupVerifikasi"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_gravity="top|end"
-        android:layout_margin="12dp"
-        android:text="Tutup verifikasi"
-        android:visibility="gone" />
 </FrameLayout>

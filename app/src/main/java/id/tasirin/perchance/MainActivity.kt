@@ -11,20 +11,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
-import android.util.Base64
 import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.ConsoleMessage
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
@@ -40,6 +31,8 @@ import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.Executors
 import kotlin.random.Random
 
@@ -51,15 +44,14 @@ import kotlin.random.Random
  * jumlah, prompt negatif) tampil sebagai chip ringkas di atas kotak
  * ketik dan diubah lewat panel pengaturan.
  *
- * Di belakang layar aplikasi memakai embed resmi Perchance
- * (image-generation.perchance.org/embed) sebagai iframe di dalam
- * halaman induk lokal, meniru cara text-to-image-plugin resmi:
- * hash berisi saveChannel/iframeId/requestId dan halaman induk
- * membalas pesan readyForData dari embed dengan originNotify.
- * Tanpa halaman induk itu embed berhenti di teks "Starting..."
- * selamanya (bukti lapangan v0.3.2, log 13:24-13:26 WIB).
- * Panel embed ditampilkan selama generate supaya inisialisasi dan
- * verifikasi Turnstile terlihat dan bisa diketuk pengguna.
+ * Server gambar sekarang Pollinations (dipilih Sayang 2026-12-23
+ * karena verifikasi Perchance terlalu ribet): jalur gratis klasik
+ * GET https://image.pollinations.ai/prompt/{prompt} model sana,
+ * tanpa akun/kunci, batas anonim 1 gambar per 45 detik per
+ * jaringan dan area maks 768x768 (dokumentasi resmi
+ * gen.pollinations.ai/llms.txt, terverifikasi uji curl
+ * 2026-12-23: 200 image/jpeg 768x768). Tidak ada WebView,
+ * embed, atau Turnstile lagi.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -106,8 +98,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var barisChip: LinearLayout
     private lateinit var kotakKetik: EditText
     private lateinit var tombolKirim: Button
-    private lateinit var webVerifikasi: WebView
-    private lateinit var tombolTutupVerifikasi: Button
 
     private val pelaksana = Executors.newSingleThreadExecutor()
     private val penangan = Handler(Looper.getMainLooper())
@@ -121,7 +111,7 @@ class MainActivity : AppCompatActivity() {
     private var jumlahGambar = 1
     private var promptNegatif = ""
 
-    // Gelembung status sementara (verifikasi / sedang generate).
+    // Gelembung status sementara (sedang generate).
     private var gelembungStatus: View? = null
     private var teksStatus: TextView? = null
     private var barStatus: ProgressBar? = null
@@ -139,13 +129,9 @@ class MainActivity : AppCompatActivity() {
         barisChip = findViewById(R.id.barisChip)
         kotakKetik = findViewById(R.id.kotakKetik)
         tombolKirim = findViewById(R.id.tombolKirim)
-        webVerifikasi = findViewById(R.id.webVerifikasi)
-        tombolTutupVerifikasi = findViewById(R.id.tombolTutupVerifikasi)
 
         muatPengaturan()
         segarkanChip()
-        siapkanWebVerifikasi()
-        tombolTutupVerifikasi.setOnClickListener { sembunyikanVerifikasi() }
         tombolKirim.setOnClickListener { kirimPrompt() }
         findViewById<Button>(R.id.tombolBersihkan).setOnClickListener {
             konfirmasiBersihkan()
@@ -402,10 +388,10 @@ class MainActivity : AppCompatActivity() {
         val jam = java.text.SimpleDateFormat(
             "HH:mm:ss", java.util.Locale.US
         ).format(java.util.Date())
-        // Jangan pernah mencatat userKey/token/URL bertanda tangan.
+        // Jangan pernah mencatat token/kunci apa pun.
         val bersih = pesan
-            .replace(Regex("userKey=[^&\\s]+"), "userKey=<disembunyikan>")
             .replace(Regex("token=[^&\\s]+"), "token=<disembunyikan>")
+            .replace(Regex("key=[^&\\s]+"), "key=<disembunyikan>")
             .take(500)
         synchronized(logDiagnostik) {
             logDiagnostik.add("$jam $bersih")
@@ -438,9 +424,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Gelembung balasan "sedang generate" dengan progress bar tahap.
-     * API Perchance tidak memberi persen asli, jadi bar bergerak
-     * mengikuti tahap nyata (verifikasi -> mengirim -> menunggu
-     * server -> mengunduh gambar) dan hanya penuh saat gambar tiba.
+     * API Pollinations tidak memberi persen asli, jadi bar bergerak
+     * mengikuti tahap nyata (mengirim -> menunggu server ->
+     * mengunduh gambar) dan hanya penuh saat gambar tiba.
      */
     private fun tampilkanStatus(teks: String, persen: Int = 10) {
         val label = teksStatus
@@ -590,389 +576,148 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    // ---------- Verifikasi / userKey ----------
-
-    private fun siapkanWebVerifikasi() {
-        val s = webVerifikasi.settings
-        s.javaScriptEnabled = true
-        s.domStorageEnabled = true
-        s.cacheMode = WebSettings.LOAD_DEFAULT
-        s.mediaPlaybackRequiresUserGesture = false
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webVerifikasi, true)
-        webVerifikasi.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(pesan: ConsoleMessage?): Boolean {
-                val teks = pesan?.message().orEmpty()
-                if (teks.isNotBlank()) {
-                    catatLog("konsol embed: ${teks.take(240)}")
-                }
-                return true
-            }
-        }
-        webVerifikasi.webViewClient = object : WebViewClient() {
-            override fun onPageFinished(view: WebView?, url: String?) {
-                catatLog("halaman induk embed selesai dimuat")
-            }
-
-            override fun onReceivedError(
-                view: WebView?,
-                request: WebResourceRequest?,
-                error: WebResourceError?
-            ) {
-                if (request?.isForMainFrame == true) {
-                    catatLog(
-                        "galat muat embed: ${error?.errorCode} " +
-                            "${error?.description}"
-                    )
-                }
-            }
-        }
-    }
-
-    private fun sembunyikanVerifikasi() {
-        // Tetap ter-layout (bukan GONE) supaya timer/IntersectionObserver
-        // embed tidak berhenti, tetapi tidak menutupi chat.
-        val lp = webVerifikasi.layoutParams as android.widget.FrameLayout.LayoutParams
-        lp.height = dp(1)
-        lp.gravity = Gravity.BOTTOM
-        webVerifikasi.layoutParams = lp
-        webVerifikasi.alpha = 0.01f
-        webVerifikasi.isClickable = false
-        webVerifikasi.isFocusable = false
-        tombolTutupVerifikasi.visibility = View.GONE
-    }
-
-    private fun tampilkanVerifikasi(alasan: String, denganPesan: Boolean = true) {
-        val lp = webVerifikasi.layoutParams as android.widget.FrameLayout.LayoutParams
-        lp.height = (resources.displayMetrics.heightPixels * 0.48f).toInt()
-        lp.gravity = Gravity.BOTTOM
-        webVerifikasi.layoutParams = lp
-        webVerifikasi.alpha = 1f
-        webVerifikasi.isClickable = true
-        webVerifikasi.isFocusable = true
-        webVerifikasi.isFocusableInTouchMode = true
-        webVerifikasi.bringToFront()
-        tombolTutupVerifikasi.visibility = View.VISIBLE
-        tombolTutupVerifikasi.bringToFront()
-        catatLog("panel embed ditampilkan: $alasan")
-        if (denganPesan) {
-            tambahGelembungSistem(
-                "Ketuk verifikasinya ya sayang 💗 Selesaikan pemeriksaan " +
-                    "di panel bawah ini, sesudah lolos generate lanjut sendiri."
-            )
-        }
-    }
+    // ---------- Generate Pollinations ----------
 
     /**
-     * Generate satu gambar lewat embed resmi Perchance.
+     * Generate satu gambar lewat Pollinations jalur gratis klasik.
      *
-     * Bukti lapangan v0.3.2: embed dibuka sebagai halaman utama
-     * WebView (tanpa induk) berhenti di teks "Starting..." 150
-     * detik, turnstile=false. Kode text-to-image-plugin resmi
-     * menunjukkan embed adalah iframe yang menunggu halaman induk:
-     * hash wajib berisi saveChannel, iframeId, requestId format
-     * Math.random(), dan induk membalas pesan readyForData dengan
-     * postMessage {type:"originNotify", frameId} ke embed, lalu
-     * menerima hasil lewat pesan {type:"finished", dataUrl}.
-     * Induk juga wajib membalas dua permintaan embed lain
-     * (log lapangan v0.3.3 13:36-13:38 WIB, diam 150 detik):
-     * textEncoderRequest -> textEncoderAck + host.js dari
-     * server gambar (installTextEncoder plugin resmi), dan
-     * plsGibAccessCodeForAdPoweredStuff -> kode dari
-     * /api/getAccessCodeForAdPoweredStuff dibalas sebagai
-     * okayYouMayHaveCodeForAdPoweredStuff (halaman generator
-     * Perchance). Error konsol waitingSubtitleEl berasal dari
-     * dalam embed sendiri, bukan induk.
-     * Versi ini membuat halaman induk lokal persis pola itu dan
-     * menampilkan panel embed sejak awal generate.
+     * Endpoint resmi (gen.pollinations.ai/llms.txt): GET
+     * https://image.pollinations.ai/prompt/{prompt} dengan
+     * parameter width/height/seed/model; model anonim "sana",
+     * tanpa akun/kunci, batas 1 gambar per 45 detik per jaringan,
+     * area maks 768x768. API tidak punya parameter prompt
+     * negatif, jadi prompt negatif digabung sebagai
+     * "avoid: ..." di akhir prompt.
      */
-    private fun generateViaEmbed(
+    private fun generateViaPollinations(
         prompt: String,
         negatif: String,
         resolusi: String,
         onTahap: (String, Int) -> Unit,
         selesai: (File?, String?) -> Unit
     ) {
-        onTahap("menyiapkan embed Perchance...", 10)
-        catatLog("mulai generate resolusi=$resolusi")
-        // Field hash persis urlHashData text-to-image-plugin resmi.
-        val iframeId = "id" + Random.nextLong(100000000000L, 999999999999L)
-        val hash = JSONObject()
-            .put("saveChannel", "ai-text-to-image-generator")
-            .put("saveTitle", "")
-            .put("saveDescription", "")
-            .put("prompt", prompt)
-            .put("seed", -1)
-            .put("resolution", resolusi)
-            .put("guidanceScale", 7)
-            .put("defaultGuidanceScale", 7)
-            .put("negativePrompt", negatif)
-            .put("requestId", "0." + Random.nextLong(100000000000L, 999999999999L))
-            .put("iframeId", iframeId)
-            .put("hideGalleryButtons", true)
-            .toString()
-        // Uri.encode setara encodeURIComponent yang dipakai plugin;
-        // URLEncoder lama mengubah spasi jadi '+' yang tidak
-        // dikembalikan decodeURIComponent di sisi embed.
-        val urlEmbed = "https://image-generation.perchance.org/embed#" +
-            Uri.encode(hash)
-        catatLog("embed iframeId=$iframeId hash=${hash.length} karakter")
-        // Halaman induk lokal: memasang pendengar pesan SEBELUM
-        // iframe dibuat, membalas readyForData dengan originNotify
-        // (handshake wajib plugin resmi), dan menyimpan hasil
-        // finished/dataUrl untuk dibaca native.
-        val htmlInduk = """
-            <!DOCTYPE html><html><head><meta charset="utf-8">
-            <meta name="viewport" content="width=device-width,initial-scale=1">
-            <style>html,body{margin:0;padding:0;background:#111;height:100%}
-            iframe{border:0;width:100%;height:100%;display:block;background:transparent}
-            </style></head><body><script>
-            window.__tasirinHasil='';
-            window.__tasirinPesan='';
-            window.__tasirinLog=[];
-            var iframeId='$iframeId';
-            var serverOrigin='https://image-generation.perchance.org';
-            function catat(t){window.__tasirinLog.push(t);
-              if(window.__tasirinLog.length>40)window.__tasirinLog.shift();}
-            // --- Text encoder induk (persis installTextEncoder
-            // text-to-image-plugin resmi): embed mengirim
-            // textEncoderRequest, induk membalas textEncoderAck
-            // lalu memuat host.js dari server gambar dan
-            // menyerahkan permintaan ke host itu; hasil dikirim
-            // host sebagai textEncoderResult. Tanpa balasan ini
-            // embed diam menunggu (log lapangan 13:36-13:38 WIB).
-            var enc={host:null,loading:false,waiting:[],tries:0,urls:0,failedAt:-Infinity};
-            function encFail(ev){try{ev.source.postMessage(
-              {type:'textEncoderResult',key:ev.data.key,error:'host_load'},
-              serverOrigin);}catch(x){}}
-            function encAdopt(m){if(enc.host)return;
-              try{enc.host=m.createHost({serverOrigin:serverOrigin});}
-              catch(x){catat('text encoder host gagal dibuat');return;}
-              catat('text encoder host siap');
-              enc.waiting.splice(0).forEach(function(ev){
-                try{enc.host.receive(ev,true);}catch(x){encFail(ev);}});}
-            function encLoad(){if(enc.host||enc.loading)return;
-              enc.loading=true;
-              var url=serverOrigin+'/text-encoder/host.js?cloudflareCacheEverything=true'+
-                (enc.urls?'&try='+enc.urls:'');enc.urls++;
-              var imported=import(url);
-              var timer=setTimeout(function(){catat('text encoder host timeout 20d');},20000);
-              imported.then(function(m){clearTimeout(timer);
-                enc.loading=false;enc.tries=0;encAdopt(m);})
-              .catch(function(err){clearTimeout(timer);
-                catat('text encoder host gagal muat: '+err);
-                if(++enc.tries<3){enc.loading=false;
-                  setTimeout(encLoad,enc.tries===1?4000:20000);}
-                else{enc.tries=0;enc.loading=false;
-                  enc.failedAt=performance.now();
-                  enc.waiting.splice(0).forEach(encFail);}});}
-            // --- Kode iklan (persis halaman generator Perchance):
-            // embed mengirim plsGibAccessCodeForAdPoweredStuff,
-            // induk mengambil kode dari
-            // /api/getAccessCodeForAdPoweredStuff (cache 10 menit)
-            // dan membalas okayYouMayHaveCodeForAdPoweredStuff♡
-            // berisi code. Induk asli hanya membalas bila iklan
-            // tampil/pengguna login; di sini kode tetap diambil
-            // dari endpoint resmi yang sama dan statusnya dicatat
-            // jujur di log (tanpa mencatat kodenya).
-            var kodeIklan=null,kodeIklanPada=0;
-            function balasKodeIklan(ev){
-              function kirim(code){
-                try{ev.source.postMessage(
-                  {type:'okayYouMayHaveCodeForAdPoweredStuff\u2661',code:code},
-                  serverOrigin);
-                  catat('kode iklan dibalas ('+(code?code.length:0)+' karakter)');
-                }catch(x){}}
-              if(kodeIklan&&Date.now()-kodeIklanPada<10*60*1000){
-                kirim(kodeIklan);return;}
-              fetch('/api/getAccessCodeForAdPoweredStuff?__cacheBust='+
-                Math.round(Date.now()/(1000*60*10)))
-              .then(function(r){catat('ambil kode iklan status '+r.status);
-                return r.text();})
-              .then(function(code){kodeIklan=code;kodeIklanPada=Date.now();
-                kirim(code);})
-              .catch(function(err){catat('ambil kode iklan gagal: '+err);
-                kirim('');});}
-            window.addEventListener('message',function(e){
-              var d=e.data||{};
-              catat('pesan '+(d.type||'?')+' id='+(d.id||'')+' asal='+e.origin);
-              if(e.origin===serverOrigin&&d.type==='textEncoderRequest'&&
-                  typeof d.key==='string'){
-                if(enc.host){try{enc.host.receive(e);}catch(x){encFail(e);}}
-                else{
-                  try{e.source.postMessage(
-                    {type:'textEncoderAck',key:d.key},serverOrigin);}catch(x){}
-                  catat('textEncoderAck terkirim');
-                  if(performance.now()-enc.failedAt<30000)encFail(e);
-                  else{enc.waiting.push(e);encLoad();}}
-              }
-              if(e.origin===serverOrigin&&
-                  d.type==='plsGibAccessCodeForAdPoweredStuff'){
-                balasKodeIklan(e);
-              }
-              if(d.type==='readyForData'&&d.id===iframeId){
-                var f=document.getElementById(iframeId);
-                if(f&&f.contentWindow){
-                  f.contentWindow.postMessage(
-                    {type:'originNotify',frameId:iframeId},serverOrigin);
-                  catat('originNotify terkirim');
-                }
-              }
-              if(d.type==='finished'&&d.id===iframeId&&d.dataUrl){
-                window.__tasirinHasil=d.dataUrl;
-                catat('finished dataUrl '+d.dataUrl.length+' karakter');
-              }
-              try{window.__tasirinPesan=JSON.stringify(d).substring(0,1000);}
-              catch(x){}
-            });
-            var f=document.createElement('iframe');
-            f.id=iframeId;
-            f.className='text-to-image-plugin-image-iframe '+iframeId;
-            f.setAttribute('allow','clipboard-write');
-            f.onload=function(){catat('iframe embed termuat');};
-            f.src=${JSONObject.quote(urlEmbed)};
-            document.body.appendChild(f);
-            </script></body></html>
-        """
-        // Panel tampil sejak awal: embed butuh terlihat untuk
-        // inisialisasi/Turnstile, bukan 1dp alpha 0,01.
-        tampilkanVerifikasi("generate dimulai", denganPesan = false)
-        webVerifikasi.loadDataWithBaseURL(
-            "https://perchance.org/ai-text-to-image-generator",
-            htmlInduk, "text/html", "UTF-8", null
+        val lebar = resolusi.substringBefore("x").toIntOrNull() ?: 768
+        val tinggi = resolusi.substringAfter("x").toIntOrNull() ?: 768
+        val seed = Random.nextInt(1, Int.MAX_VALUE)
+        val promptPenuh = if (negatif.isBlank()) prompt
+            else "$prompt, avoid: $negatif"
+        val url = "https://image.pollinations.ai/prompt/" +
+            Uri.encode(promptPenuh) +
+            "?width=$lebar&height=$tinggi&seed=$seed&model=sana"
+        catatLog(
+            "mulai generate endpoint=image.pollinations.ai/prompt " +
+                "model=sana resolusi=$resolusi seed=$seed"
         )
+        onTahap("mengirim prompt ke Pollinations...", 20)
 
         val mulai = System.currentTimeMillis()
-        var logTerakhir = ""
         var selesaiSudah = false
+        // Penanda detik berjalan selama menunggu server.
+        val penanda = object : Runnable {
+            override fun run() {
+                if (selesaiSudah) return
+                val detik = ((System.currentTimeMillis() - mulai) / 1000).toInt()
+                val persen = minOf(85, 30 + detik)
+                onTahap(
+                    "masih menunggu server Pollinations... $detik detik " +
+                        "(biasanya 5-60 detik)",
+                    persen
+                )
+                penangan.postDelayed(this, 1_000)
+            }
+        }
+        penangan.postDelayed(penanda, 1_500)
 
         fun akhiri(berkas: File?, galat: String?) {
             if (selesaiSudah) return
             selesaiSudah = true
-            sembunyikanVerifikasi()
+            penangan.removeCallbacks(penanda)
             catatLog(
                 if (berkas != null) "generate berhasil: ${berkas.name}"
                 else "generate gagal: $galat"
             )
-            selesai(berkas, galat)
+            runOnUiThread { selesai(berkas, galat) }
         }
 
-        fun simpanDataUrl(src: String) {
-            onTahap("mengunduh gambar...", 90)
-            pelaksana.execute {
-                try {
-                    val bytes = Base64.decode(
-                        src.substringAfter(","), Base64.DEFAULT
-                    )
-                    if (bytes.size < 1024) throw Exception("gambar terlalu kecil")
-                    val ekstensi =
-                        if (src.startsWith("data:image/png")) "png" else "jpeg"
-                    val folder = File(filesDir, "riwayat").apply { mkdirs() }
-                    val berkas = File(
-                        folder,
-                        "perchance-${System.currentTimeMillis()}-" +
-                            "${Random.nextInt(100000)}.$ekstensi"
-                    )
-                    berkas.writeBytes(bytes)
-                    runOnUiThread {
-                        onTahap("gambar tiba", 100)
-                        akhiri(berkas, null)
-                    }
-                } catch (e: Exception) {
-                    runOnUiThread {
-                        akhiri(null, "Gambar hasil tidak terbaca. Coba lagi ya sayang.")
-                    }
+        pelaksana.execute {
+            var koneksi: HttpURLConnection? = null
+            try {
+                koneksi = (URL(url).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 15_000
+                    readTimeout = 180_000
+                    setRequestProperty("User-Agent", "TasirinPerchance/0.4.0 Android")
+                    setRequestProperty("Accept", "image/*")
                 }
+                val status = koneksi.responseCode
+                val tipe = koneksi.contentType ?: ""
+                catatLog("Pollinations status HTTP $status tipe=$tipe")
+                if (status != HttpURLConnection.HTTP_OK) {
+                    val badan = try {
+                        koneksi.errorStream?.bufferedReader()?.readText().orEmpty()
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    catatLog("badan galat: ${badan.take(300)}")
+                    akhiri(null, pesanGalatHttp(status, badan))
+                    return@execute
+                }
+                if (!tipe.startsWith("image/")) {
+                    akhiri(
+                        null,
+                        "Pollinations membalas bukan gambar ($tipe). " +
+                            "Coba lagi ya sayang."
+                    )
+                    return@execute
+                }
+                runOnUiThread { onTahap("mengunduh gambar...", 90) }
+                val bytes = koneksi.inputStream.use { it.readBytes() }
+                catatLog("gambar diterima ${bytes.size} byte tipe=$tipe")
+                if (bytes.size < 1024) {
+                    akhiri(null, "Gambar dari Pollinations terlalu kecil. Coba lagi ya sayang.")
+                    return@execute
+                }
+                val ekstensi = if (tipe.contains("png")) "png" else "jpeg"
+                val folder = File(filesDir, "riwayat").apply { mkdirs() }
+                val berkas = File(
+                    folder,
+                    "pollinations-${System.currentTimeMillis()}-" +
+                        "${Random.nextInt(100000)}.$ekstensi"
+                )
+                berkas.writeBytes(bytes)
+                runOnUiThread { onTahap("gambar tiba", 100) }
+                akhiri(berkas, null)
+            } catch (e: Exception) {
+                catatLog("galat jaringan: ${e.javaClass.simpleName} ${e.message}")
+                akhiri(null, pesanGalat(e))
+            } finally {
+                koneksi?.disconnect()
             }
         }
+    }
 
-        fun periksa() {
-            if (selesaiSudah) return
-            // Probe halaman induk: hasil finished/dataUrl, pesan
-            // terakhir, dan log handshake (readyForData ->
-            // originNotify -> finished). DOM iframe embed lintas
-            // origin memang tidak bisa dibaca dari induk.
-            val js = "(function(){try{" +
-                "return JSON.stringify({" +
-                "src:window.__tasirinHasil||''," +
-                "pesan:(window.__tasirinPesan||'').substring(0,1000)," +
-                "log:(window.__tasirinLog||[]).join(' | ')});" +
-                "}catch(e){return JSON.stringify({src:'',pesan:''," +
-                "log:'galat:'+e})}})()"
-            webVerifikasi.evaluateJavascript(js) { mentah ->
-                if (selesaiSudah) return@evaluateJavascript
-                var src = ""
-                var pesan = ""
-                var logInduk = ""
-                try {
-                    val luar = org.json.JSONTokener(mentah ?: "null").nextValue()
-                    val obj = JSONObject(luar as String)
-                    src = obj.optString("src")
-                    pesan = obj.optString("pesan")
-                    logInduk = obj.optString("log")
-                } catch (e: Exception) {
-                    // Halaman induk belum siap; lanjut polling.
-                }
-                val gabungan = "$pesan $logInduk"
-                val lewat = System.currentTimeMillis() - mulai
-                val detik = (lewat / 1000).toInt()
-                val embedMulai = logInduk.contains("readyForData")
-                val ringkas = "probe ${detik}d embedMulai=$embedMulai " +
-                    "src=${src.take(24)} log=${logInduk.takeLast(220)}"
-                if (ringkas != logTerakhir && detik % 5 == 0) {
-                    logTerakhir = ringkas
-                    catatLog(ringkas)
-                }
-                when {
-                    src.startsWith("data:image") && src.contains(",") &&
-                        src.length > 5000 -> simpanDataUrl(src)
-                    gabungan.contains("client_update_required") -> akhiri(
-                        null,
-                        "Server Perchance meminta pembaruan klien dan " +
-                            "menolak cara ini. Perchance berubah lagi; " +
-                            "aplikasi perlu diperbarui. Log diagnostik " +
-                            "bisa dilihat dengan menekan lama pesan ini."
-                    )
-                    gabungan.contains("too_many_requests") -> akhiri(
-                        null,
-                        "Perchance lagi membatasi permintaan (too many " +
-                            "requests). Tunggu sebentar lalu coba lagi ya sayang."
-                    )
-                    lewat > 150_000 -> akhiri(
-                        null,
-                        "Generate tidak selesai dalam 150 detik " +
-                            "(embedMulai=$embedMulai). Coba lagi ya " +
-                            "sayang; log diagnostik bisa dilihat dengan " +
-                            "menekan lama pesan ini."
-                    )
-                    else -> {
-                        val tahap = when {
-                            !embedMulai && lewat < 20_000 ->
-                                "embed Perchance mulai... ${detik} detik " +
-                                    "(panel di bawah, ketuk verifikasi " +
-                                    "bila muncul)" to 20
-                            !embedMulai ->
-                                "embed belum memberi sinyal... " +
-                                    "${detik} detik (lihat panel di bawah, " +
-                                    "ketuk verifikasi bila muncul)" to 30
-                            lewat < 30_000 ->
-                                "verifikasi/mengirim prompt... " +
-                                    "${detik} detik" to 45
-                            else -> {
-                                val persen = minOf(
-                                    85, 60 + ((lewat - 30_000) / 4_000).toInt()
-                                )
-                                "masih menunggu server Perchance... " +
-                                    "${detik} detik (biasanya 10-60 detik)" to persen
-                            }
-                        }
-                        onTahap(tahap.first, tahap.second)
-                        penangan.postDelayed({ periksa() }, 1_000)
-                    }
-                }
-            }
+    /** Pesan Bahasa Indonesia untuk status HTTP Pollinations. */
+    private fun pesanGalatHttp(status: Int, badan: String): String {
+        // Batas gratis klasik: 402 FREE_LIMIT, 1 gambar/45 detik.
+        val tunggu = Regex("Retry after (\\d+)s").find(badan)
+            ?.groupValues?.get(1)
+        return when {
+            status == 402 || badan.contains("FREE_LIMIT") ->
+                "Batas gratis Pollinations tercapai: 1 gambar per " +
+                    "45 detik per jaringan." +
+                    (if (tunggu != null) " Tunggu $tunggu detik lagi, " else " ") +
+                    "lalu ketuk Coba lagi ya sayang."
+            status == 429 ->
+                "Pollinations lagi membatasi permintaan (rate limit). " +
+                    "Tunggu sebentar lalu coba lagi ya sayang."
+            status == 400 || status == 403 ->
+                "Pollinations menolak prompt ini (filter kontennya " +
+                    "lebih ketat). Ubah prompt-nya lalu coba lagi ya sayang."
+            status >= 500 ->
+                "Server Pollinations lagi bermasalah (HTTP $status). " +
+                    "Coba lagi sebentar lagi ya sayang."
+            else -> "Pollinations membalas HTTP $status. Coba lagi ya sayang."
         }
-        penangan.postDelayed({ periksa() }, 1_500)
     }
 
     // ---------- Generate ----------
@@ -1014,10 +759,42 @@ class MainActivity : AppCompatActivity() {
             return
         }
         tampilkanStatus(
-            "Gambar ${indeks + 1} dari $jumlah: verifikasi sesi Perchance...",
+            "Gambar ${indeks + 1} dari $jumlah: menyiapkan...",
             10
         )
-        generateViaEmbed(prompt, negatif, resolusi, { tahap, persen ->
+        // Batas anonim Pollinations 1 gambar/45 detik: beri jeda
+        // antar gambar supaya gambar ke-2 dst tidak kena 402.
+        if (indeks > 0) {
+            var sisa = 46
+            val hitungMundur = object : Runnable {
+                override fun run() {
+                    if (sisa <= 0) {
+                        mulaiSatuGambar(indeks, jumlah, prompt, negatif, resolusi)
+                        return
+                    }
+                    tampilkanStatus(
+                        "Gambar ${indeks + 1} dari $jumlah: menunggu " +
+                            "batas gratis Pollinations... $sisa detik",
+                        15
+                    )
+                    sisa--
+                    penangan.postDelayed(this, 1_000)
+                }
+            }
+            hitungMundur.run()
+            return
+        }
+        mulaiSatuGambar(indeks, jumlah, prompt, negatif, resolusi)
+    }
+
+    private fun mulaiSatuGambar(
+        indeks: Int,
+        jumlah: Int,
+        prompt: String,
+        negatif: String,
+        resolusi: String
+    ) {
+        generateViaPollinations(prompt, negatif, resolusi, { tahap, persen ->
             tampilkanStatus("Gambar ${indeks + 1} dari $jumlah: $tahap", persen)
         }) { berkas, galat ->
             if (berkas != null) {
@@ -1052,15 +829,6 @@ class MainActivity : AppCompatActivity() {
         tertunda?.invoke()
     }
 
-    private fun gagalGenerate(pesan: String) {
-        runOnUiThread {
-            tambahGelembungSistem(pesan, error = true)
-            simpanPesan(Pesan("sistem", teks = pesan))
-            gelembungStatus?.let { wadahChat.bringChildToFront(it) }
-            gulirKeBawah()
-        }
-    }
-
     private fun pesanGalat(e: Exception): String {
         val pesan = e.message ?: e.javaClass.simpleName
         return when {
@@ -1068,7 +836,7 @@ class MainActivity : AppCompatActivity() {
                 pesan.contains("Network is unreachable") ->
                 "Tidak ada internet. Periksa koneksi lalu coba lagi."
             pesan.contains("timeout", ignoreCase = true) ->
-                "Perchance terlalu lama menjawab. Coba lagi."
+                "Pollinations terlalu lama menjawab. Coba lagi."
             else -> "Gagal generate: $pesan"
         }
     }
