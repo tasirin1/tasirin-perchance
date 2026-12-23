@@ -2,6 +2,24 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.3.0] - 2026-12-23
+
+### Diubah
+
+- Tampilan dirapikan mirip chatbot: layar utama menjadi percakapan
+  gelembung chat (prompt pengguna di kanan, gambar hasil sebagai
+  balasan di kiri), kotak ketik prompt nempel di bawah layar dengan
+  tombol kirim bulat.
+- Pengaturan gaya seni, bentuk, jumlah, dan prompt negatif menjadi
+  chip ringkas di atas kotak ketik; ketuk chip untuk membuka panel
+  pengaturan.
+- Status generate, pesan verifikasi, dan error tampil sebagai
+  gelembung pesan Bahasa Indonesia di percakapan.
+- Riwayat percakapan tersimpan lokal (100 pesan terakhir) dan
+  tampil lagi saat aplikasi dibuka; riwayat gambar versi lama
+  dimigrasi menjadi gelembung gambar. Tombol Bersihkan menghapus
+  riwayat chat.
+
 ## [0.2.0] - 2026-12-23
 
 ### Diubah

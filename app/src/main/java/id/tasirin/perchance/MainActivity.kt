@@ -4,7 +4,6 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
@@ -14,6 +13,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -21,52 +21,56 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.ArrayAdapter
-import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
-import android.widget.GridView
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.util.concurrent.Executors
-import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
- * Aplikasi native Tasirin Perchance.
+ * Aplikasi native Tasirin Perchance, tampilan mirip chatbot.
  *
- * Tampilan sepenuhnya milik aplikasi. Di belakang layar aplikasi
- * memanggil API gambar Perchance langsung:
+ * Layar utama adalah percakapan: gelembung pengguna berisi prompt,
+ * gelembung aplikasi berisi gambar hasil. Pengaturan (gaya, bentuk,
+ * jumlah, prompt negatif) tampil sebagai chip ringkas di atas kotak
+ * ketik dan diubah lewat panel pengaturan.
+ *
+ * Di belakang layar aplikasi memanggil API gambar Perchance langsung:
  *   POST https://image-generation.perchance.org/api/generate
  *        ?userKey=<key>&requestId=<id>&adAccessCode=
- * dengan body JSON {prompt, negativePrompt, seed, resolution,
- * guidanceScale, channel, subChannel, userKey, adAccessCode, requestId}.
  * Respons sukses memuat imageDownloadUrl untuk mengunduh gambar.
  *
  * userKey hanya diberikan ke sesi browser yang lolos verifikasi
  * Cloudflare, jadi aplikasi mengambilnya lewat WebView tersembunyi
  * yang membuka endpoint verifyUser, lalu menyimpan key itu lokal.
- * Cookie hasil verifikasi ikut dikirim pada permintaan native supaya
- * Cloudflare mengenali sesi yang sama. Bila verifikasi butuh sentuhan
- * pengguna (checkbox Turnstile), WebView ditampilkan sebentar.
+ * Cookie hasil verifikasi ikut dikirim pada permintaan native.
+ * Bila verifikasi butuh sentuhan pengguna (checkbox Turnstile),
+ * WebView ditampilkan sebentar dan pesan tampil sebagai gelembung
+ * sistem di percakapan.
  */
 class MainActivity : AppCompatActivity() {
 
     private data class Gaya(val nama: String, val templat: String)
-    private data class ItemHasil(
-        var status: String, // "loading", "selesai", "gagal"
-        var bitmap: Bitmap? = null,
-        var berkas: File? = null,
-        var pesan: String = ""
+
+    /** Satu entri percakapan yang tersimpan lokal. */
+    private data class Pesan(
+        val jenis: String, // "pengguna", "aplikasi", "sistem"
+        val teks: String = "",
+        val berkas: String = "" // path gambar untuk jenis "aplikasi"
     )
 
     private val daftarGaya = listOf(
@@ -98,69 +102,381 @@ class MainActivity : AppCompatActivity() {
         "Persegi kecil 512x512" to "512x512"
     )
 
-    private lateinit var promptEl: EditText
-    private lateinit var negatifEl: EditText
-    private lateinit var gayaEl: Spinner
-    private lateinit var bentukEl: Spinner
-    private lateinit var jumlahEl: Spinner
-    private lateinit var tombolGenerate: Button
-    private lateinit var statusEl: TextView
-    private lateinit var gridHasil: GridView
-    private lateinit var gridRiwayat: GridView
+    private lateinit var gulirChat: ScrollView
+    private lateinit var wadahChat: LinearLayout
+    private lateinit var barisChip: LinearLayout
+    private lateinit var kotakKetik: EditText
+    private lateinit var tombolKirim: Button
     private lateinit var webVerifikasi: WebView
     private lateinit var tombolTutupVerifikasi: Button
 
-    private val hasil = mutableListOf<ItemHasil>()
-    private val riwayat = mutableListOf<File>()
     private val pelaksana = Executors.newSingleThreadExecutor()
     private val penangan = Handler(Looper.getMainLooper())
     private var sedangGenerate = false
+
+    // Pengaturan terpilih (tersimpan lokal).
+    private var indeksGaya = 1 // Painted Anime
+    private var indeksBentuk = 0
+    private var jumlahGambar = 1
+    private var promptNegatif = ""
+
+    // Gelembung status sementara (verifikasi / sedang generate).
+    private var gelembungStatus: View? = null
+    private var teksStatus: TextView? = null
+
+    private fun dp(nilai: Int): Int =
+        (nilai * resources.displayMetrics.density).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        promptEl = findViewById(R.id.prompt)
-        negatifEl = findViewById(R.id.promptNegatif)
-        gayaEl = findViewById(R.id.gaya)
-        bentukEl = findViewById(R.id.bentuk)
-        jumlahEl = findViewById(R.id.jumlah)
-        tombolGenerate = findViewById(R.id.tombolGenerate)
-        statusEl = findViewById(R.id.status)
-        gridHasil = findViewById(R.id.gridHasil)
-        gridRiwayat = findViewById(R.id.gridRiwayat)
+        gulirChat = findViewById(R.id.gulirChat)
+        wadahChat = findViewById(R.id.wadahChat)
+        barisChip = findViewById(R.id.barisChip)
+        kotakKetik = findViewById(R.id.kotakKetik)
+        tombolKirim = findViewById(R.id.tombolKirim)
         webVerifikasi = findViewById(R.id.webVerifikasi)
         tombolTutupVerifikasi = findViewById(R.id.tombolTutupVerifikasi)
 
-        gayaEl.adapter = adapterSpinner(daftarGaya.map { it.nama })
-        gayaEl.setSelection(1) // Painted Anime
-        bentukEl.adapter = adapterSpinner(daftarBentuk.map { it.first })
-        jumlahEl.adapter = adapterSpinner(listOf("1", "2", "3", "4"))
-
-        gridHasil.adapter = AdapterHasil()
-        gridRiwayat.adapter = AdapterRiwayat()
-        gridHasil.setOnItemClickListener { _, _, posisi, _ ->
-            val item = hasil.getOrNull(posisi) ?: return@setOnItemClickListener
-            if (item.status == "selesai" && item.berkas != null) tampilkanBesar(item.berkas!!)
-        }
-        gridRiwayat.setOnItemClickListener { _, _, posisi, _ ->
-            riwayat.getOrNull(posisi)?.let { tampilkanBesar(it) }
-        }
-
+        muatPengaturan()
+        segarkanChip()
         siapkanWebVerifikasi()
         tombolTutupVerifikasi.setOnClickListener { sembunyikanVerifikasi() }
-        tombolGenerate.setOnClickListener { mulaiGenerate() }
+        tombolKirim.setOnClickListener { kirimPrompt() }
+        findViewById<Button>(R.id.tombolBersihkan).setOnClickListener {
+            konfirmasiBersihkan()
+        }
 
-        // Pulihkan prompt terakhir.
-        val prefs = getSharedPreferences("perchance", Context.MODE_PRIVATE)
-        promptEl.setText(prefs.getString("promptTerakhir", ""))
-        muatRiwayat()
+        muatPercakapan()
     }
 
-    private fun adapterSpinner(isi: List<String>): ArrayAdapter<String> {
-        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, isi)
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        return adapter
+    // ---------- Pengaturan ----------
+
+    private fun muatPengaturan() {
+        val prefs = getSharedPreferences("perchance", Context.MODE_PRIVATE)
+        indeksGaya = prefs.getInt("indeksGaya", 1).coerceIn(0, daftarGaya.lastIndex)
+        indeksBentuk = prefs.getInt("indeksBentuk", 0).coerceIn(0, daftarBentuk.lastIndex)
+        jumlahGambar = prefs.getInt("jumlahGambar", 1).coerceIn(1, 4)
+        promptNegatif = prefs.getString("promptNegatif", "") ?: ""
+    }
+
+    private fun simpanPengaturan() {
+        getSharedPreferences("perchance", Context.MODE_PRIVATE).edit()
+            .putInt("indeksGaya", indeksGaya)
+            .putInt("indeksBentuk", indeksBentuk)
+            .putInt("jumlahGambar", jumlahGambar)
+            .putString("promptNegatif", promptNegatif)
+            .apply()
+        segarkanChip()
+    }
+
+    private fun segarkanChip() {
+        barisChip.removeAllViews()
+        val chip = listOf(
+            "🎨 " + daftarGaya[indeksGaya].nama,
+            "▦ " + daftarBentuk[indeksBentuk].first.substringBefore(" "),
+            "🖼 ×$jumlahGambar",
+            if (promptNegatif.isBlank()) "🚫 Negatif: -"
+            else "🚫 Negatif: " + promptNegatif.take(18)
+        )
+        for (teks in chip) {
+            val tombol = Button(this).apply {
+                text = teks
+                isAllCaps = false
+                textSize = 13f
+                setTextColor(Color.parseColor("#D1D5DB"))
+                setBackgroundResource(R.drawable.bg_chip)
+                setPadding(dp(14), 0, dp(14), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)
+                ).apply { marginEnd = dp(8) }
+                setOnClickListener { bukaPanelPengaturan() }
+            }
+            barisChip.addView(tombol)
+        }
+    }
+
+    /** Panel pengaturan: gaya, bentuk, jumlah, prompt negatif. */
+    private fun bukaPanelPengaturan() {
+        val wadah = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(4))
+        }
+        fun label(teks: String) = TextView(this).apply {
+            text = teks
+            setTextColor(Color.parseColor("#E5E7EB"))
+            textSize = 14f
+            setPadding(0, dp(12), 0, dp(4))
+        }
+        fun spinner(isi: List<String>, terpilih: Int) = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item, isi
+            )
+            setSelection(terpilih)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+            )
+        }
+        val gayaEl = spinner(daftarGaya.map { it.nama }, indeksGaya)
+        val bentukEl = spinner(daftarBentuk.map { it.first }, indeksBentuk)
+        val jumlahEl = spinner(listOf("1", "2", "3", "4"), jumlahGambar - 1)
+        val negatifEl = EditText(this).apply {
+            hint = "blurry, deformed hands"
+            setText(promptNegatif)
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#6B7280"))
+        }
+        wadah.addView(label("Gaya seni"))
+        wadah.addView(gayaEl)
+        wadah.addView(label("Bentuk"))
+        wadah.addView(bentukEl)
+        wadah.addView(label("Jumlah gambar"))
+        wadah.addView(jumlahEl)
+        wadah.addView(label("Prompt negatif (opsional)"))
+        wadah.addView(negatifEl)
+
+        AlertDialog.Builder(this)
+            .setTitle("Pengaturan gambar")
+            .setView(wadah)
+            .setPositiveButton("Simpan") { _, _ ->
+                indeksGaya = gayaEl.selectedItemPosition
+                indeksBentuk = bentukEl.selectedItemPosition
+                jumlahGambar = jumlahEl.selectedItemPosition + 1
+                promptNegatif = negatifEl.text.toString().trim()
+                simpanPengaturan()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    // ---------- Percakapan (gelembung chat) ----------
+
+    private fun barisGelembung(kanan: Boolean): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = if (kanan) Gravity.END else Gravity.START
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+
+    private fun lebarMaksGelembung(): Int =
+        (resources.displayMetrics.widthPixels * 0.78f).toInt()
+
+    private fun tambahGelembungPengguna(teks: String) {
+        val gelembung = TextView(this).apply {
+            text = teks
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setBackgroundResource(R.drawable.bg_gelembung_pengguna)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            maxWidth = lebarMaksGelembung()
+        }
+        barisGelembung(kanan = true).also {
+            it.addView(gelembung)
+            wadahChat.addView(it)
+        }
+        gulirKeBawah()
+    }
+
+    private fun tambahGelembungAplikasi(teks: String?, berkas: File?) {
+        val isi = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_gelembung_aplikasi)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        if (berkas != null && berkas.exists()) {
+            val bitmap = BitmapFactory.decodeFile(berkas.absolutePath)
+            val lebar = minOf(dp(260), lebarMaksGelembung() - dp(16))
+            val tinggi = if (bitmap != null && bitmap.width > 0)
+                lebar * bitmap.height / bitmap.width else lebar
+            val gambar = ImageView(this).apply {
+                setImageBitmap(bitmap)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LinearLayout.LayoutParams(lebar, tinggi)
+                setOnClickListener { tampilkanBesar(berkas) }
+            }
+            isi.addView(gambar)
+            isi.addView(TextView(this).apply {
+                text = "Ketuk gambar untuk simpan / bagikan"
+                setTextColor(Color.parseColor("#9CA3AF"))
+                textSize = 12f
+                setPadding(dp(4), dp(6), dp(4), dp(2))
+            })
+        }
+        if (!teks.isNullOrBlank()) {
+            isi.addView(TextView(this).apply {
+                text = teks
+                setTextColor(Color.parseColor("#F3F4F6"))
+                textSize = 15f
+                setPadding(dp(6), dp(4), dp(6), dp(4))
+                maxWidth = lebarMaksGelembung()
+            })
+        }
+        barisGelembung(kanan = false).also {
+            it.addView(isi)
+            wadahChat.addView(it)
+        }
+        gulirKeBawah()
+    }
+
+    /** Gelembung sistem di tengah (verifikasi, info, error). */
+    private fun tambahGelembungSistem(teks: String, error: Boolean = false) {
+        val gelembung = TextView(this).apply {
+            text = teks
+            setTextColor(
+                Color.parseColor(if (error) "#FCA5A5" else "#FCD34D")
+            )
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_gelembung_sistem)
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            maxWidth = lebarMaksGelembung()
+        }
+        LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+            addView(gelembung)
+            wadahChat.addView(this)
+        }
+        gulirKeBawah()
+    }
+
+    /** Gelembung "sedang mengetik": spinner + teks, bisa diperbarui. */
+    private fun tampilkanStatus(teks: String) {
+        val ada = teksStatus
+        if (ada != null && gelembungStatus?.parent != null) {
+            ada.text = teks
+            gulirKeBawah()
+            return
+        }
+        val label = TextView(this).apply {
+            text = teks
+            setTextColor(Color.parseColor("#D1D5DB"))
+            textSize = 14f
+            setPadding(dp(10), 0, dp(4), 0)
+        }
+        val isi = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_gelembung_aplikasi)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            addView(ProgressBar(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+            })
+            addView(label)
+        }
+        val baris = barisGelembung(kanan = false)
+        baris.addView(isi)
+        wadahChat.addView(baris)
+        gelembungStatus = baris
+        teksStatus = label
+        gulirKeBawah()
+    }
+
+    private fun sembunyikanStatus() {
+        gelembungStatus?.let { wadahChat.removeView(it) }
+        gelembungStatus = null
+        teksStatus = null
+    }
+
+    private fun gulirKeBawah() {
+        gulirChat.post { gulirChat.fullScroll(View.FOCUS_DOWN) }
+    }
+
+    // ---------- Riwayat percakapan lokal ----------
+
+    private fun simpanPesan(pesan: Pesan) {
+        val prefs = getSharedPreferences("perchance", Context.MODE_PRIVATE)
+        val larik = try {
+            JSONArray(prefs.getString("riwayatChat", "[]"))
+        } catch (e: Exception) {
+            JSONArray()
+        }
+        larik.put(JSONObject()
+            .put("jenis", pesan.jenis)
+            .put("teks", pesan.teks)
+            .put("berkas", pesan.berkas))
+        // Simpan 100 pesan terakhir saja.
+        val mulai = maxOf(0, larik.length() - 100)
+        val dipangkas = JSONArray()
+        for (i in mulai until larik.length()) dipangkas.put(larik.get(i))
+        prefs.edit().putString("riwayatChat", dipangkas.toString()).apply()
+    }
+
+    private fun muatPercakapan() {
+        val prefs = getSharedPreferences("perchance", Context.MODE_PRIVATE)
+        val larik = try {
+            JSONArray(prefs.getString("riwayatChat", "[]"))
+        } catch (e: Exception) {
+            JSONArray()
+        }
+        if (larik.length() == 0) {
+            // Migrasi riwayat gambar versi lama: tampilkan sebagai
+            // gelembung aplikasi, tertua di atas.
+            val folder = File(filesDir, "riwayat")
+            val berkasLama = folder.listFiles()
+                ?.filter { it.isFile }
+                ?.sortedBy { it.lastModified() }
+                ?.takeLast(30)
+                ?: emptyList()
+            if (berkasLama.isEmpty()) {
+                tambahGelembungAplikasi(
+                    "Halo sayang 💗 Tulis prompt gambar di bawah, " +
+                        "lalu ketuk tombol kirim. Gaya, bentuk, dan " +
+                        "jumlah bisa diubah lewat chip di atas kotak ketik.",
+                    null
+                )
+                return
+            }
+            for (berkas in berkasLama) {
+                tambahGelembungAplikasi(null, berkas)
+                simpanPesan(Pesan("aplikasi", berkas = berkas.absolutePath))
+            }
+            return
+        }
+        for (i in 0 until larik.length()) {
+            val obj = larik.optJSONObject(i) ?: continue
+            val jenis = obj.optString("jenis")
+            val teks = obj.optString("teks")
+            val berkas = obj.optString("berkas")
+            when (jenis) {
+                "pengguna" -> tambahGelembungPengguna(teks)
+                "sistem" -> tambahGelembungSistem(teks)
+                else -> {
+                    val file = if (berkas.isBlank()) null else File(berkas)
+                    if (file != null && !file.exists()) continue
+                    tambahGelembungAplikasi(teks.ifBlank { null }, file)
+                }
+            }
+        }
+        gulirKeBawah()
+    }
+
+    private fun konfirmasiBersihkan() {
+        AlertDialog.Builder(this)
+            .setTitle("Bersihkan percakapan?")
+            .setMessage("Riwayat chat di layar dihapus. Gambar yang sudah tersimpan di galeri tidak ikut terhapus.")
+            .setPositiveButton("Bersihkan") { _, _ ->
+                getSharedPreferences("perchance", Context.MODE_PRIVATE)
+                    .edit().remove("riwayatChat").apply()
+                wadahChat.removeAllViews()
+                gelembungStatus = null
+                teksStatus = null
+                tambahGelembungAplikasi(
+                    "Percakapan dibersihkan. Tulis prompt baru di bawah ya sayang 💗",
+                    null
+                )
+            }
+            .setNegativeButton("Batal", null)
+            .show()
     }
 
     // ---------- Verifikasi / userKey ----------
@@ -185,7 +501,10 @@ class MainActivity : AppCompatActivity() {
         webVerifikasi.alpha = 1f
         webVerifikasi.isClickable = true
         tombolTutupVerifikasi.visibility = View.VISIBLE
-        statusEl.text = "Verifikasi sekali ya sayang: selesaikan pemeriksaan di layar ini, sesudah itu generate jalan sendiri."
+        tambahGelembungSistem(
+            "Verifikasi sekali ya sayang: selesaikan pemeriksaan di " +
+                "layar ini, sesudah itu generate jalan sendiri."
+        )
     }
 
     /**
@@ -201,7 +520,7 @@ class MainActivity : AppCompatActivity() {
             selesai(tersimpan)
             return
         }
-        statusEl.text = "Menyiapkan sesi Perchance..."
+        tampilkanStatus("Menyiapkan sesi Perchance...")
         val url = "https://image-generation.perchance.org/api/verifyUser" +
             "?thread=0&__cacheBust=" + Random.nextDouble()
         webVerifikasi.loadUrl(url)
@@ -224,17 +543,26 @@ class MainActivity : AppCompatActivity() {
                     }
                     teks.contains("too_many_requests") -> {
                         sembunyikanVerifikasi()
-                        statusEl.text = "Perchance lagi membatasi permintaan (too many requests). Tunggu sebentar lalu coba lagi."
+                        sembunyikanStatus()
+                        tambahGelembungSistem(
+                            "Perchance lagi membatasi permintaan (too many " +
+                                "requests). Tunggu sebentar lalu coba lagi.",
+                            error = true
+                        )
                         selesai(null)
                     }
                     System.currentTimeMillis() - mulai > 90_000 -> {
                         sembunyikanVerifikasi()
-                        statusEl.text = "Verifikasi Perchance tidak selesai dalam 90 detik. Coba lagi; bila muncul checkbox, ketuk checkbox-nya."
+                        sembunyikanStatus()
+                        tambahGelembungSistem(
+                            "Verifikasi Perchance tidak selesai dalam 90 " +
+                                "detik. Coba lagi; bila muncul checkbox, " +
+                                "ketuk checkbox-nya.",
+                            error = true
+                        )
                         selesai(null)
                     }
                     else -> {
-                        // Beri waktu verifikasi otomatis; bila belum lolos
-                        // juga, tampilkan supaya pengguna bisa mengetuk.
                         if (!sudahDitampilkan &&
                             System.currentTimeMillis() - mulai > 8_000
                         ) {
@@ -251,28 +579,27 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Generate ----------
 
-    private fun mulaiGenerate() {
+    private fun kirimPrompt() {
         if (sedangGenerate) return
-        val promptMentah = promptEl.text.toString().trim()
+        val promptMentah = kotakKetik.text.toString().trim()
         if (promptMentah.isEmpty()) {
             Toast.makeText(this, "Tulis prompt dulu ya sayang", Toast.LENGTH_SHORT).show()
             return
         }
-        val negatif = negatifEl.text.toString().trim()
-        val gaya = daftarGaya[gayaEl.selectedItemPosition]
+        val gaya = daftarGaya[indeksGaya]
         val prompt = gaya.templat.replace("{prompt}", promptMentah)
-        val resolusi = daftarBentuk[bentukEl.selectedItemPosition].second
-        val jumlah = jumlahEl.selectedItemPosition + 1
+        val resolusi = daftarBentuk[indeksBentuk].second
+        val jumlah = jumlahGambar
+        val negatif = promptNegatif
 
-        getSharedPreferences("perchance", Context.MODE_PRIVATE)
-            .edit().putString("promptTerakhir", promptMentah).apply()
+        kotakKetik.setText("")
+        tambahGelembungPengguna(promptMentah)
+        simpanPesan(Pesan("pengguna", teks = promptMentah))
 
         sedangGenerate = true
-        tombolGenerate.isEnabled = false
-        hasil.clear()
-        repeat(jumlah) { hasil.add(ItemHasil("loading")) }
-        segarkanGridHasil()
-        statusEl.text = "Generate $jumlah gambar... biasanya 10-30 detik per gambar."
+        tombolKirim.isEnabled = false
+        tombolKirim.alpha = 0.5f
+        tampilkanStatus("Sedang generate $jumlah gambar...")
 
         ambilUserKey(paksa = false) { keyAwal ->
             if (keyAwal == null) {
@@ -282,58 +609,73 @@ class MainActivity : AppCompatActivity() {
             pelaksana.execute {
                 var key: String = keyAwal
                 for (i in 0 until jumlah) {
+                    runOnUiThread {
+                        tampilkanStatus(
+                            "Sedang generate gambar ${i + 1} dari $jumlah... " +
+                                "biasanya 10-30 detik"
+                        )
+                    }
                     var percobaan = 0
                     var beres = false
                     while (!beres && percobaan < 2) {
                         percobaan++
                         try {
                             val berkas = generateSatu(key, prompt, negatif, resolusi)
-                            val bitmap = BitmapFactory.decodeFile(berkas.absolutePath)
                             runOnUiThread {
-                                hasil[i] = ItemHasil("selesai", bitmap, berkas)
-                                segarkanGridHasil()
-                                statusEl.text = "Gambar ${i + 1} dari $jumlah selesai."
+                                tambahGelembungAplikasi(null, berkas)
+                                simpanPesan(
+                                    Pesan("aplikasi", berkas = berkas.absolutePath)
+                                )
+                                // Status tetap di paling bawah.
+                                gelembungStatus?.let { wadahChat.bringChildToFront(it) }
+                                gulirKeBawah()
                             }
                             beres = true
                         } catch (e: KeyKedaluwarsa) {
-                            // userKey kedaluwarsa: ambil ulang lalu ulangi sekali.
                             if (percobaan >= 2) {
-                                gagalItem(i, "userKey Perchance kedaluwarsa dan verifikasi ulang gagal. Coba lagi sebentar lagi.")
+                                gagalGenerate(
+                                    "userKey Perchance kedaluwarsa dan " +
+                                        "verifikasi ulang gagal. Coba lagi " +
+                                        "sebentar lagi."
+                                )
                                 beres = true
                             } else {
                                 val keyBaru = ambilUserKeySinkron()
                                 if (keyBaru == null) {
-                                    gagalItem(i, "userKey kedaluwarsa, verifikasi ulang tidak selesai.")
+                                    gagalGenerate(
+                                        "userKey kedaluwarsa, verifikasi " +
+                                            "ulang tidak selesai."
+                                    )
                                     beres = true
                                 } else {
                                     key = keyBaru
                                 }
                             }
                         } catch (e: Exception) {
-                            gagalItem(i, pesanGalat(e))
+                            gagalGenerate(pesanGalat(e))
                             beres = true
                         }
                     }
                 }
-                runOnUiThread {
-                    statusEl.text = "Selesai. Ketuk gambar untuk simpan atau bagikan."
-                    muatRiwayat()
-                    akhiriGenerate()
-                }
+                runOnUiThread { akhiriGenerate() }
             }
         }
     }
 
     private fun akhiriGenerate() {
+        sembunyikanStatus()
         sedangGenerate = false
-        tombolGenerate.isEnabled = true
+        tombolKirim.isEnabled = true
+        tombolKirim.alpha = 1f
+        gulirKeBawah()
     }
 
-    private fun gagalItem(indeks: Int, pesan: String) {
+    private fun gagalGenerate(pesan: String) {
         runOnUiThread {
-            hasil[indeks] = ItemHasil("gagal", pesan = pesan)
-            segarkanGridHasil()
-            statusEl.text = pesan
+            tambahGelembungSistem(pesan, error = true)
+            simpanPesan(Pesan("sistem", teks = pesan))
+            gelembungStatus?.let { wadahChat.bringChildToFront(it) }
+            gulirKeBawah()
         }
     }
 
@@ -435,8 +777,6 @@ class MainActivity : AppCompatActivity() {
         koneksi.setRequestProperty("User-Agent", webVerifikasi.settings.userAgentString ?: "Mozilla/5.0")
         koneksi.setRequestProperty("Referer", "https://image-generation.perchance.org/embed")
         koneksi.setRequestProperty("Origin", "https://image-generation.perchance.org")
-        // Cookie verifikasi Cloudflare dari WebView, supaya sesi native
-        // dikenali sebagai sesi browser yang sama.
         val cookie = CookieManager.getInstance()
             .getCookie("https://image-generation.perchance.org")
         if (!cookie.isNullOrBlank()) koneksi.setRequestProperty("Cookie", cookie)
@@ -465,91 +805,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---------- Tampilan hasil & riwayat ----------
-
-    private fun segarkanGridHasil() {
-        (gridHasil.adapter as BaseAdapter).notifyDataSetChanged()
-        aturTinggiGrid(gridHasil, hasil.size, 2)
-    }
-
-    private fun muatRiwayat() {
-        val folder = File(filesDir, "riwayat")
-        val berkas = folder.listFiles()
-            ?.filter { it.isFile }
-            ?.sortedByDescending { it.lastModified() }
-            ?.take(30)
-            ?: emptyList()
-        riwayat.clear()
-        riwayat.addAll(berkas)
-        (gridRiwayat.adapter as BaseAdapter).notifyDataSetChanged()
-        aturTinggiGrid(gridRiwayat, riwayat.size, 3)
-    }
-
-    /** GridView di dalam ScrollView: hitung tinggi dari jumlah baris. */
-    private fun aturTinggiGrid(grid: GridView, jumlahItem: Int, kolom: Int) {
-        val lebarLayar = resources.displayMetrics.widthPixels
-        val padding = (32 * resources.displayMetrics.density).roundToInt()
-        val jarak = (8 * resources.displayMetrics.density).roundToInt()
-        val lebarSel = (lebarLayar - padding - jarak * (kolom - 1)) / kolom
-        val baris = if (jumlahItem == 0) 0 else (jumlahItem + kolom - 1) / kolom
-        val tinggi = if (baris == 0) 0 else baris * lebarSel + (baris - 1) * jarak
-        grid.layoutParams = grid.layoutParams.apply { height = tinggi }
-        grid.requestLayout()
-    }
-
-    private inner class AdapterHasil : BaseAdapter() {
-        override fun getCount() = hasil.size
-        override fun getItem(posisi: Int) = hasil[posisi]
-        override fun getItemId(posisi: Int) = posisi.toLong()
-        override fun getView(posisi: Int, tampilanLama: View?, induk: ViewGroup): View {
-            val item = hasil[posisi]
-            val lebarSel = (induk.width - (8 * resources.displayMetrics.density).roundToInt()) / 2
-            return when (item.status) {
-                "selesai" -> ImageView(this@MainActivity).apply {
-                    layoutParams = android.widget.AbsListView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        if (lebarSel > 0) lebarSel else 300
-                    )
-                    scaleType = ImageView.ScaleType.CENTER_CROP
-                    setImageBitmap(item.bitmap)
-                }
-                "gagal" -> TextView(this@MainActivity).apply {
-                    layoutParams = android.widget.AbsListView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        if (lebarSel > 0) lebarSel else 300
-                    )
-                    setBackgroundColor(Color.parseColor("#374151"))
-                    setTextColor(Color.parseColor("#FCA5A5"))
-                    setPadding(16, 16, 16, 16)
-                    text = "Gagal\n${item.pesan}"
-                }
-                else -> ProgressBar(this@MainActivity).apply {
-                    layoutParams = android.widget.AbsListView.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        if (lebarSel > 0) lebarSel else 300
-                    )
-                    setBackgroundColor(Color.parseColor("#1F2937"))
-                }
-            }
-        }
-    }
-
-    private inner class AdapterRiwayat : BaseAdapter() {
-        override fun getCount() = riwayat.size
-        override fun getItem(posisi: Int) = riwayat[posisi]
-        override fun getItemId(posisi: Int) = posisi.toLong()
-        override fun getView(posisi: Int, tampilanLama: View?, induk: ViewGroup): View {
-            val gambar = (tampilanLama as? ImageView) ?: ImageView(this@MainActivity)
-            val lebarSel = (induk.width - (16 * resources.displayMetrics.density).roundToInt()) / 3
-            gambar.layoutParams = android.widget.AbsListView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                if (lebarSel > 0) lebarSel else 200
-            )
-            gambar.scaleType = ImageView.ScaleType.CENTER_CROP
-            gambar.setImageBitmap(BitmapFactory.decodeFile(riwayat[posisi].absolutePath))
-            return gambar
-        }
-    }
+    // ---------- Lihat besar, simpan, bagikan ----------
 
     private fun tampilkanBesar(berkas: File) {
         val gambar = ImageView(this).apply {

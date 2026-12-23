@@ -7,12 +7,16 @@ Tampilan sepenuhnya milik aplikasi — bukan halaman web yang dibungkus.
 ## Cara pakai
 
 1. Unduh APK dari halaman Releases, lalu pasang di HP Android.
-2. Tulis prompt (Bahasa Inggris hasilnya lebih bagus), pilih gaya
-   seni, bentuk, dan jumlah gambar (1-4).
-3. Ketuk **Generate Gambar**, tunggu 10-30 detik per gambar.
-4. Ketuk gambar hasil untuk menyimpan ke galeri
+2. Tampilan seperti chatbot: tulis prompt di kotak ketik bawah
+   (Bahasa Inggris hasilnya lebih bagus), lalu ketuk tombol kirim.
+3. Prompt tampil sebagai gelembung chat, gambar hasil muncul
+   sebagai balasan. Tunggu 10-30 detik per gambar.
+4. Gaya seni, bentuk, jumlah gambar (1-4), dan prompt negatif
+   diatur lewat chip kecil di atas kotak ketik.
+5. Ketuk gambar hasil untuk menyimpan ke galeri
    (`Pictures/TasirinPerchance`) atau membagikannya.
-5. Gambar terakhir tersimpan di bagian Riwayat.
+6. Riwayat percakapan tersimpan lokal dan tampil lagi saat
+   aplikasi dibuka; tombol **Bersihkan** menghapus riwayat chat.
 
 ## Cara kerja
 
