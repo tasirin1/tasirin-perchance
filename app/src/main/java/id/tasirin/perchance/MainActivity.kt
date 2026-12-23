@@ -432,7 +432,7 @@ class MainActivity : AppCompatActivity() {
         val koneksi = URL(url).openConnection() as HttpURLConnection
         koneksi.connectTimeout = 30_000
         koneksi.readTimeout = 180_000
-        koneksi.setRequestProperty("User-Agent", webVerifikasi.settings.userAgentString)
+        koneksi.setRequestProperty("User-Agent", webVerifikasi.settings.userAgentString ?: "Mozilla/5.0")
         koneksi.setRequestProperty("Referer", "https://image-generation.perchance.org/embed")
         koneksi.setRequestProperty("Origin", "https://image-generation.perchance.org")
         // Cookie verifikasi Cloudflare dari WebView, supaya sesi native
@@ -506,7 +506,7 @@ class MainActivity : AppCompatActivity() {
             val lebarSel = (induk.width - (8 * resources.displayMetrics.density).roundToInt()) / 2
             return when (item.status) {
                 "selesai" -> ImageView(this@MainActivity).apply {
-                    layoutParams = GridView.LayoutParams(
+                    layoutParams = android.widget.AbsListView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         if (lebarSel > 0) lebarSel else 300
                     )
@@ -514,7 +514,7 @@ class MainActivity : AppCompatActivity() {
                     setImageBitmap(item.bitmap)
                 }
                 "gagal" -> TextView(this@MainActivity).apply {
-                    layoutParams = GridView.LayoutParams(
+                    layoutParams = android.widget.AbsListView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         if (lebarSel > 0) lebarSel else 300
                     )
@@ -524,7 +524,7 @@ class MainActivity : AppCompatActivity() {
                     text = "Gagal\n${item.pesan}"
                 }
                 else -> ProgressBar(this@MainActivity).apply {
-                    layoutParams = GridView.LayoutParams(
+                    layoutParams = android.widget.AbsListView.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         if (lebarSel > 0) lebarSel else 300
                     )
@@ -541,7 +541,7 @@ class MainActivity : AppCompatActivity() {
         override fun getView(posisi: Int, tampilanLama: View?, induk: ViewGroup): View {
             val gambar = (tampilanLama as? ImageView) ?: ImageView(this@MainActivity)
             val lebarSel = (induk.width - (16 * resources.displayMetrics.density).roundToInt()) / 3
-            gambar.layoutParams = GridView.LayoutParams(
+            gambar.layoutParams = android.widget.AbsListView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 if (lebarSel > 0) lebarSel else 200
             )
