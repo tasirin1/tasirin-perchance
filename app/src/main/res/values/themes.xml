@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TasirinPerchance" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/ungu_utama</item>
+        <item name="colorPrimaryDark">@color/ungu_gelap</item>
+        <item name="colorAccent">@color/ungu_utama</item>
+        <item name="android:windowBackground">@color/latar</item>
+    </style>
+</resources>

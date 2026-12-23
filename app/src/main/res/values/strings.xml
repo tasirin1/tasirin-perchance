@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tasirin Perchance</string>
+    <string name="unduhan_dimulai">Unduhan dimulai</string>
+    <string name="unduhan_gagal">Unduhan gagal</string>
+    <string name="unduhan_selesai">Gambar tersimpan di folder Download</string>
+</resources>
