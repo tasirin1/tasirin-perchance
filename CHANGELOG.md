@@ -2,6 +2,28 @@
 
 Semua perubahan penting dicatat di berkas ini.
 
+## [0.5.0] - 2026-12-23
+
+### Diubah
+
+- Generate gambar kini memakai halaman resmi Perchance
+  https://perchance.org/ai-text-to-image-generator langsung di
+  WebView layar penuh sebagai layar generate utama, atas perintah
+  owner 2026-12-23 13:56 WIB ("ganti generate image nya ke
+  perchance.org/ai-text-to-image-generator daripada pake generate
+  bawaan"). UI chatbot Pollinations v0.4.0 dibuang; tidak ada dua
+  jalur generate.
+- Yang dipertahankan dari aplikasi: bilah judul + tombol
+  Segarkan, progress bar muat halaman, tombol back mengikuti
+  riwayat WebView, tarik-untuk-segarkan, unduhan gambar
+  http/blob/data ke folder Download, upload file chooser, cookie
+  pihak ketiga, JavaScript + DOM storage, user agent mobile.
+- Verifikasi/iklan Perchance tampil di halaman penuh dan bisa
+  diketuk, tidak lagi tersembunyi seperti jalur embed
+  v0.3.1-v0.3.4. Prompt tidak diisikan otomatis ke kotak
+  Description karena selektor halaman Perchance tidak terbukti
+  stabil; owner menulis prompt langsung di halaman resmi.
+
 ## [0.4.0] - 2026-12-23
 
 ### Diubah

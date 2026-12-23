@@ -1,54 +1,35 @@
 # Tasirin Perchance
 
-Aplikasi Android **native** untuk generate gambar AI lewat server
-[Pollinations](https://pollinations.ai). Tampilan sepenuhnya milik
-aplikasi — bukan halaman web yang dibungkus. Nama repo/aplikasi
-dipertahankan dari versi sebelumnya; server gambarnya sekarang
-Pollinations (diganti 2026-12-23 karena verifikasi Perchance
-terlalu ribet).
+Aplikasi Android yang membuka **halaman resmi generator gambar
+Perchance** — https://perchance.org/ai-text-to-image-generator —
+langsung di WebView layar penuh sebagai layar generate utama.
+Generate terjadi di halaman/server Perchance sendiri, bukan
+generate bawaan aplikasi (bukan Pollinations, bukan embed/API).
 
 ## Cara pakai
 
 1. Unduh APK dari halaman Releases, lalu pasang di HP Android.
-2. Tampilan seperti chatbot: tulis prompt di kotak ketik bawah
-   (Bahasa Inggris hasilnya lebih bagus), lalu ketuk tombol kirim.
-3. Prompt tampil sebagai gelembung chat, gambar hasil muncul
-   sebagai balasan, lengkap dengan progress bar tahap.
-4. Gaya seni, bentuk, jumlah gambar (1-4), dan prompt negatif
-   diatur lewat chip kecil di atas kotak ketik.
-5. Ketuk gambar hasil untuk menyimpan ke galeri
-   (`Pictures/TasirinPerchance`) atau membagikannya.
-6. Riwayat percakapan tersimpan lokal dan tampil lagi saat
-   aplikasi dibuka; tombol **Bersihkan** menghapus riwayat chat.
-
-## Cara kerja
-
-Aplikasi memanggil API gambar Pollinations jalur gratis klasik
-secara native lewat HTTP:
-`GET https://image.pollinations.ai/prompt/{prompt}` dengan
-parameter `width`, `height`, `seed`, dan `model=sana`. Tanpa
-akun, tanpa kunci, tanpa WebView/verifikasi. Templat gaya seni
-ditempel ke prompt; API tidak punya parameter prompt negatif,
-jadi prompt negatif digabung sebagai `avoid: ...` di akhir
-prompt. Seed berbeda untuk tiap gambar.
-
-Bila generate gagal, ada tombol Coba lagi dan log diagnostik
-(tombol Log / tekan lama gelembung error) yang mencatat
-endpoint, model, status HTTP, dan ukuran gambar.
+2. Aplikasi langsung membuka halaman resmi Perchance. Tulis
+   deskripsi gambar di kotak **Description** (Bahasa Inggris
+   hasilnya lebih bagus), pilih **Art Style**, lalu ketuk
+   **generate** di halaman itu.
+3. Bila muncul verifikasi atau iklan dari Perchance, selesaikan
+   di layar itu juga — halamannya tampil penuh dan bisa diketuk.
+4. Gambar hasil bisa diunduh dari halaman Perchance; unduhan
+   http/blob/data ditangani aplikasi dan tersimpan di folder
+   Download.
+5. Tombol **Segarkan** dan tarik-untuk-segarkan memuat ulang
+   halaman; tombol back mengikuti riwayat halaman.
 
 ## Catatan penting
 
-- **Batas gratis anonim: 1 gambar per 45 detik per jaringan**,
-  area gambar maks 768x768. Jumlah gambar lebih dari 1 diberi
-  jeda otomatis antar gambar; bila kena batas, aplikasi
-  menampilkan sisa tunggu dari server.
-- **Filter konten Pollinations lebih ketat** daripada Perchance;
-  prompt tertentu bisa ditolak server.
+- Ini **halaman resmi Perchance di dalam aplikasi**: tampilan,
+  gaya seni, batas, dan filter konten mengikuti Perchance.
 - Aplikasi **butuh internet**; gambar dibuat di server
-  Pollinations, bukan di HP.
-- Pollinations adalah layanan gratis; pakai sewajarnya. Jalur
-  gratis klasik bisa berubah/ditutup sewaktu-waktu; aplikasi
-  menampilkan pesan error Bahasa Indonesia bila itu terjadi.
+  Perchance, bukan di HP.
+- Verifikasi/iklan dari Perchance bisa muncul, terutama saat
+  generate pertama atau sesi kedaluwarsa.
+- Perchance adalah layanan gratis; pakai sewajarnya.
 - APK rilis saat ini bertanda tangan kunci debug bawaan, jadi bisa
   langsung dipasang, tetapi belum memakai keystore rilis khusus.
 

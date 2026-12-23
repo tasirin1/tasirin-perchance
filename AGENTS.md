@@ -4,11 +4,12 @@ Aturan kerja repo ini (owner: tasirin1):
 
 - Aplikasi Android Kotlin; paket `id.tasirin.perchance`.
 - UI dan komentar kode Bahasa Indonesia.
-- Aplikasi native chatbot; generate lewat Pollinations jalur
-  gratis klasik (GET image.pollinations.ai/prompt/{prompt},
-  model sana, tanpa kunci, batas anonim 1 gambar/45 detik per
-  jaringan, area maks 768x768). Jangan kembalikan embed
-  Perchance/WebView verifikasi tanpa perintah owner.
+- Generate memakai halaman resmi Perchance
+  https://perchance.org/ai-text-to-image-generator langsung di
+  WebView layar penuh (perintah owner 2026-12-23 13:56 WIB),
+  bukan generate bawaan aplikasi (Pollinations/embed/API sudah
+  dibuang). Jangan tambah jalur generate kedua tanpa perintah
+  owner.
 - Build penuh lewat GitHub Actions; lokal hanya edit + cek ringan.
 - Jangan commit secret/keystore.
 - Perubahan kode wajib entri CHANGELOG.
