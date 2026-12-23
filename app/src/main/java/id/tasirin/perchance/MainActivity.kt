@@ -123,6 +123,8 @@ class MainActivity : AppCompatActivity() {
     // Gelembung status sementara (verifikasi / sedang generate).
     private var gelembungStatus: View? = null
     private var teksStatus: TextView? = null
+    private var barStatus: ProgressBar? = null
+    private var persenStatus: TextView? = null
 
     private fun dp(nilai: Int): Int =
         (nilai * resources.displayMetrics.density).toInt()
@@ -349,35 +351,55 @@ class MainActivity : AppCompatActivity() {
         gulirKeBawah()
     }
 
-    /** Gelembung "sedang mengetik": spinner + teks, bisa diperbarui. */
-    private fun tampilkanStatus(teks: String) {
-        val ada = teksStatus
-        if (ada != null && gelembungStatus?.parent != null) {
-            ada.text = teks
+    /**
+     * Gelembung balasan "sedang generate" dengan progress bar tahap.
+     * API Perchance tidak memberi persen asli, jadi bar bergerak
+     * mengikuti tahap nyata (verifikasi -> mengirim -> menunggu
+     * server -> mengunduh gambar) dan hanya penuh saat gambar tiba.
+     */
+    private fun tampilkanStatus(teks: String, persen: Int = 10) {
+        val label = teksStatus
+        if (label != null && gelembungStatus?.parent != null) {
+            label.text = teks
+            barStatus?.progress = persen
+            persenStatus?.text = "$persen%"
             gulirKeBawah()
             return
         }
-        val label = TextView(this).apply {
+        val labelBaru = TextView(this).apply {
             text = teks
             setTextColor(Color.parseColor("#D1D5DB"))
             textSize = 14f
-            setPadding(dp(10), 0, dp(4), 0)
+        }
+        val bar = ProgressBar(
+            this, null, android.R.attr.progressBarStyleHorizontal
+        ).apply {
+            max = 100
+            progress = persen
+            layoutParams = LinearLayout.LayoutParams(dp(220), dp(10))
+                .apply { topMargin = dp(10) }
+        }
+        val labelPersen = TextView(this).apply {
+            text = "$persen%"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 12f
+            setPadding(0, dp(4), 0, 0)
         }
         val isi = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_gelembung_aplikasi)
             setPadding(dp(14), dp(12), dp(14), dp(12))
-            addView(ProgressBar(this@MainActivity).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
-            })
-            addView(label)
+            addView(labelBaru)
+            addView(bar)
+            addView(labelPersen)
         }
         val baris = barisGelembung(kanan = false)
         baris.addView(isi)
         wadahChat.addView(baris)
         gelembungStatus = baris
-        teksStatus = label
+        teksStatus = labelBaru
+        barStatus = bar
+        persenStatus = labelPersen
         gulirKeBawah()
     }
 
@@ -385,6 +407,8 @@ class MainActivity : AppCompatActivity() {
         gelembungStatus?.let { wadahChat.removeView(it) }
         gelembungStatus = null
         teksStatus = null
+        barStatus = null
+        persenStatus = null
     }
 
     private fun gulirKeBawah() {
@@ -470,6 +494,8 @@ class MainActivity : AppCompatActivity() {
                 wadahChat.removeAllViews()
                 gelembungStatus = null
                 teksStatus = null
+                barStatus = null
+                persenStatus = null
                 tambahGelembungAplikasi(
                     "Percakapan dibersihkan. Tulis prompt baru di bawah ya sayang 💗",
                     null
@@ -520,7 +546,7 @@ class MainActivity : AppCompatActivity() {
             selesai(tersimpan)
             return
         }
-        tampilkanStatus("Menyiapkan sesi Perchance...")
+        tampilkanStatus("Verifikasi sesi Perchance...", 10)
         val url = "https://image-generation.perchance.org/api/verifyUser" +
             "?thread=0&__cacheBust=" + Random.nextDouble()
         webVerifikasi.loadUrl(url)
@@ -599,7 +625,7 @@ class MainActivity : AppCompatActivity() {
         sedangGenerate = true
         tombolKirim.isEnabled = false
         tombolKirim.alpha = 0.5f
-        tampilkanStatus("Sedang generate $jumlah gambar...")
+        tampilkanStatus("Menyiapkan generate $jumlah gambar...", 15)
 
         ambilUserKey(paksa = false) { keyAwal ->
             if (keyAwal == null) {
@@ -611,8 +637,8 @@ class MainActivity : AppCompatActivity() {
                 for (i in 0 until jumlah) {
                     runOnUiThread {
                         tampilkanStatus(
-                            "Sedang generate gambar ${i + 1} dari $jumlah... " +
-                                "biasanya 10-30 detik"
+                            "Gambar ${i + 1} dari $jumlah: mengirim prompt...",
+                            30
                         )
                     }
                     var percobaan = 0
@@ -620,7 +646,14 @@ class MainActivity : AppCompatActivity() {
                     while (!beres && percobaan < 2) {
                         percobaan++
                         try {
-                            val berkas = generateSatu(key, prompt, negatif, resolusi)
+                            val berkas = generateSatu(key, prompt, negatif, resolusi) { tahap, persen ->
+                                runOnUiThread {
+                                    tampilkanStatus(
+                                        "Gambar ${i + 1} dari $jumlah: $tahap",
+                                        persen
+                                    )
+                                }
+                            }
                             runOnUiThread {
                                 tambahGelembungAplikasi(null, berkas)
                                 simpanPesan(
@@ -708,7 +741,8 @@ class MainActivity : AppCompatActivity() {
         userKey: String,
         prompt: String,
         negatif: String,
-        resolusi: String
+        resolusi: String,
+        onTahap: (String, Int) -> Unit = { _, _ -> }
     ): File {
         val requestId = Random.nextDouble().toString()
         val body = JSONObject()
@@ -729,6 +763,7 @@ class MainActivity : AppCompatActivity() {
             "&requestId=" + URLEncoder.encode(requestId, "UTF-8") +
             "&adAccessCode=&__cacheBust=" + Random.nextDouble()
 
+        onTahap("menunggu server Perchance... (biasanya 10-30 detik)", 60)
         val (kode, teks) = permintaanHttp(url, body)
         if (teks.contains("invalid_key") || teks.contains("not_verified")) {
             throw KeyKedaluwarsa()
@@ -754,6 +789,7 @@ class MainActivity : AppCompatActivity() {
         }
         val urlGambar = if (unduh.startsWith("http")) unduh
             else "https://image-generation.perchance.org" + unduh
+        onTahap("mengunduh gambar...", 90)
         val (kodeGambar, bytes) = permintaanHttpBytes(urlGambar)
         if (kodeGambar != 200 || bytes.isEmpty()) {
             throw Exception("Unduh gambar gagal (HTTP $kodeGambar).")
@@ -762,6 +798,7 @@ class MainActivity : AppCompatActivity() {
         val folder = File(filesDir, "riwayat").apply { mkdirs() }
         val berkas = File(folder, "perchance-${System.currentTimeMillis()}-${Random.nextInt(100000)}.$ekstensi")
         berkas.writeBytes(bytes)
+        onTahap("gambar tiba", 100)
         return berkas
     }
 

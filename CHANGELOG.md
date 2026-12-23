@@ -14,7 +14,9 @@ Semua perubahan penting dicatat di berkas ini.
   chip ringkas di atas kotak ketik; ketuk chip untuk membuka panel
   pengaturan.
 - Status generate, pesan verifikasi, dan error tampil sebagai
-  gelembung pesan Bahasa Indonesia di percakapan.
+  gelembung pesan Bahasa Indonesia di percakapan, lengkap dengan
+  progress bar tahap (verifikasi, mengirim, menunggu server,
+  mengunduh gambar) yang hanya penuh saat gambar tiba.
 - Riwayat percakapan tersimpan lokal (100 pesan terakhir) dan
   tampil lagi saat aplikasi dibuka; riwayat gambar versi lama
   dimigrasi menjadi gelembung gambar. Tombol Bersihkan menghapus
